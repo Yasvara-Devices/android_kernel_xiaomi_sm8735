@@ -350,13 +350,21 @@ static int qcom_dload_panic(struct notifier_block *this, unsigned long event,
 	struct qcom_dload *poweroff = container_of(this, struct qcom_dload,
 						     panic_nb);
 	poweroff->in_panic = true;
-	if (enable_dump)
+	if (enable_dump) {
+		/*
+		 * The download cookie makes XBL cold-reset after SDI, so a
+		 * warm SYSTEM_RESET2 does not preserve ramoops. Leave
+		 * reboot_mode at REBOOT_COLD and take PSCI SYSTEM_RESET.
+		 */
 		msm_enable_dump_mode(true);
-	/*
-	 * Use PSCI v1.1 SYSTEM_RESET2 warm reset on panic so DDR-backed
-	 * ramoops/pstore survives the reset even when full ramdump is off.
-	 */
-	reboot_mode = REBOOT_WARM;
+	} else {
+		/*
+		 * No download cookie. Request a warm reset so DDR-backed
+		 * ramoops survives. psci_sys_reset() falls back to
+		 * SYSTEM_RESET if SYSTEM_RESET2 returns.
+		 */
+		reboot_mode = REBOOT_WARM;
+	}
 	return NOTIFY_OK;
 }
 

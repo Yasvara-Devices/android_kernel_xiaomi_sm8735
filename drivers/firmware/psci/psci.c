@@ -330,14 +330,17 @@ static int psci_sys_reset(struct notifier_block *nb, unsigned long action,
 		 */
 		u32 reset_type = 0;
 		u64 cookie = 0;
+		unsigned long ret;
 
 		trace_android_rvh_psci_system_reset2(&reset_type, &cookie);
 
-		invoke_psci_fn(PSCI_FN_NATIVE(1_1, SYSTEM_RESET2), reset_type,
-			       cookie, 0);
-	} else {
-		invoke_psci_fn(PSCI_0_2_FN_SYSTEM_RESET, 0, 0, 0);
+		ret = invoke_psci_fn(PSCI_FN_NATIVE(1_1, SYSTEM_RESET2),
+				     reset_type, cookie, 0);
+		pr_emerg("SYSTEM_RESET2(type=%#x, cookie=%#llx) returned %ld, falling back to SYSTEM_RESET\n",
+			 reset_type, cookie, (long)ret);
 	}
+
+	invoke_psci_fn(PSCI_0_2_FN_SYSTEM_RESET, 0, 0, 0);
 
 	return NOTIFY_DONE;
 }
