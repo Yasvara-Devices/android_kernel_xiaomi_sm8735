@@ -6,6 +6,7 @@
 #include <linux/cred.h>
 #include <linux/dcache.h>
 #include <linux/fcntl.h>
+#include <linux/fs.h>
 #include <linux/limits.h>
 #include <linux/path.h>
 #include <linux/rcupdate.h>
@@ -267,8 +268,12 @@ static inline void yasvara_fold_exec_smap_fields(unsigned long *shared_clean,
  */
 DECLARE_STATIC_KEY_FALSE(yasvara_hide_mounts_key);
 DECLARE_STATIC_KEY_FALSE(yasvara_hide_maps_key);
+DECLARE_STATIC_KEY_FALSE(yasvara_shadow_props_key);
+
+extern struct inode *yasvara_prop_dir_inode;
 
 void yasvara_hide_latch_mounts(void);
+void yasvara_attach_shadow_prop_slow(struct file *file);
 
 static __always_inline bool yasvara_hide_mounts_on(void)
 {
@@ -280,12 +285,19 @@ static __always_inline bool yasvara_hide_maps_on(void)
 	return static_branch_unlikely(&yasvara_hide_maps_key);
 }
 
+static __always_inline bool yasvara_shadow_props_on(void)
+{
+	return static_branch_unlikely(&yasvara_shadow_props_key);
+}
+
 static inline bool yasvara_is_app_uid(void)
 {
 	return (from_kuid(&init_user_ns, current_uid()) % 100000) >= 10000;
 }
 
 struct vfsmount;
+struct mnt_namespace;
+struct file;
 
 struct yasvara_mnt_view {
 	int mnt_id;
@@ -296,6 +308,8 @@ struct yasvara_mnt_view {
 };
 
 bool yasvara_is_zygote_or_child_slow(void);
+void yasvara_build_visible_gids(struct mnt_namespace *ns,
+				int **out_gids, unsigned int *out_nr);
 void yasvara_resolve_visible_mount(struct vfsmount *vfsmnt,
 				   struct yasvara_mnt_view *out);
 void yasvara_resolve_visible_parent(struct vfsmount *vfsmnt,
@@ -787,6 +801,24 @@ static __always_inline bool yasvara_should_refuse_unix_connect(
 						  offsetof(struct sockaddr_un, sun_path))))
 		return false;
 	return yasvara_is_app_uid();
+}
+static __always_inline void yasvara_maybe_attach_shadow_prop(struct file *file)
+{
+	struct inode *prop_dir;
+
+	if (likely(!yasvara_shadow_props_on()))
+		return;
+	prop_dir = READ_ONCE(yasvara_prop_dir_inode);
+	if (likely(!prop_dir || !file->f_path.dentry ||
+		   !file->f_path.dentry->d_parent ||
+		   d_inode(file->f_path.dentry->d_parent) != prop_dir))
+		return;
+	if (unlikely((file->f_flags & O_ACCMODE) != O_RDONLY ||
+		     (file->f_mode & FMODE_PATH)))
+		return;
+	if (!yasvara_is_app_uid())
+		return;
+	yasvara_attach_shadow_prop_slow(file);
 }
 #endif
 

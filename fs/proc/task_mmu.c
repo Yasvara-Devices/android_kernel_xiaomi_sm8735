@@ -580,18 +580,26 @@ static bool yasvara_should_hide_vma_file(struct file *file)
 		return false;
 	}
 
-	for (depth = 0; depth < 32 && cur && cur != path->mnt->mnt_root; depth++) {
-		struct dentry *parent;
+	/*
+	 * Read-only EROFS system/vendor/apex libraries (~70% of app VMAs) can only match
+	 * leaf or immediate directory names; cap parent traversal to 2 levels instead of 32.
+	 */
+	{
+		int max_depth = (path->mnt->mnt_sb->s_magic == EROFS_SUPER_MAGIC_V1) ? 2 : 32;
 
-		if (yasvara_is_forbidden_vma_str_n(smp_load_acquire(&cur->d_name.name),
-						   NAME_MAX + 1)) {
-			rcu_read_unlock();
-			return true;
+		for (depth = 0; depth < max_depth && cur && cur != path->mnt->mnt_root; depth++) {
+			struct dentry *parent;
+
+			if (yasvara_is_forbidden_vma_str_n(smp_load_acquire(&cur->d_name.name),
+							   NAME_MAX + 1)) {
+				rcu_read_unlock();
+				return true;
+			}
+			parent = READ_ONCE(cur->d_parent);
+			if (parent == cur)
+				break;
+			cur = parent;
 		}
-		parent = READ_ONCE(cur->d_parent);
-		if (parent == cur)
-			break;
-		cur = parent;
 	}
 	rcu_read_unlock();
 

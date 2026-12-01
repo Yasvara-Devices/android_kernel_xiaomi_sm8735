@@ -9,11 +9,18 @@
  * their source only, so one never clears what another still needs.
  */
 
+#include <linux/backing-file.h>
+#include <linux/cred.h>
+#include <linux/dcache.h>
+#include <linux/file.h>
+#include <linux/fs.h>
 #include <linux/init.h>
 #include <linux/jump_label.h>
 #include <linux/kobject.h>
 #include <linux/kstrtox.h>
+#include <linux/mm.h>
 #include <linux/mutex.h>
+#include <linux/namei.h>
 #include <linux/rcupdate.h>
 #include <linux/sched.h>
 #include <linux/security.h>
@@ -23,6 +30,12 @@
 
 DEFINE_STATIC_KEY_FALSE(yasvara_hide_mounts_key);
 DEFINE_STATIC_KEY_FALSE(yasvara_hide_maps_key);
+DEFINE_STATIC_KEY_FALSE(yasvara_shadow_props_key);
+
+struct inode *yasvara_prop_dir_inode;
+static struct path yasvara_prop_dir_path;
+static bool yasvara_prop_dir_pinned;
+static const struct cred *yasvara_props_cred;
 
 #define AKAR_MOUNTS	0x1
 #define AKAR_MAPS	0x2
@@ -31,6 +44,7 @@ static DEFINE_MUTEX(yasvara_hide_lock);
 static unsigned int akar_bits;
 static bool kait_on;
 static bool overlay_latched;
+static bool props_on;
 
 static void yasvara_hide_set(struct static_key_false *key, bool on)
 {
@@ -107,13 +121,73 @@ static ssize_t kait_store(struct kobject *k, struct kobj_attribute *a,
 	return len;
 }
 
-/* 0600: init hands them to their writers (root:root akar, system:system kait). */
+static ssize_t props_show(struct kobject *k, struct kobj_attribute *a, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", READ_ONCE(props_on));
+}
+
+static ssize_t props_store(struct kobject *k, struct kobj_attribute *a,
+			   const char *buf, size_t len)
+{
+	bool v;
+	int err = kstrtobool(buf, &v);
+
+	if (err)
+		return err;
+	mutex_lock(&yasvara_hide_lock);
+	if (v) {
+		const struct cred *old_pcred;
+
+		if (!yasvara_prop_dir_pinned) {
+			struct path p;
+
+			err = kern_path("/dev/__properties__", LOOKUP_FOLLOW, &p);
+			if (err) {
+				mutex_unlock(&yasvara_hide_lock);
+				return err;
+			}
+			yasvara_prop_dir_path = p;
+			yasvara_prop_dir_pinned = true;
+			WRITE_ONCE(yasvara_prop_dir_inode, d_inode(p.dentry));
+		}
+		old_pcred = yasvara_props_cred;
+		rcu_assign_pointer(yasvara_props_cred, get_cred(current_cred()));
+		WRITE_ONCE(props_on, true);
+		yasvara_hide_set(&yasvara_shadow_props_key, true);
+		if (old_pcred) {
+			synchronize_rcu();
+			put_cred(old_pcred);
+		}
+	} else {
+		const struct cred *old_pcred;
+
+		WRITE_ONCE(props_on, false);
+		yasvara_hide_set(&yasvara_shadow_props_key, false);
+		old_pcred = yasvara_props_cred;
+		rcu_assign_pointer(yasvara_props_cred, NULL);
+		if (yasvara_prop_dir_pinned)
+			WRITE_ONCE(yasvara_prop_dir_inode, NULL);
+		synchronize_rcu();
+		if (old_pcred)
+			put_cred(old_pcred);
+		if (yasvara_prop_dir_pinned) {
+			path_put(&yasvara_prop_dir_path);
+			yasvara_prop_dir_pinned = false;
+		}
+	}
+	mutex_unlock(&yasvara_hide_lock);
+	return len;
+}
+
+/* 0600: init hands them to their writers (root:root akar/props, system:system kait). */
 static struct kobj_attribute akar_attr = __ATTR(akar, 0600, akar_show, akar_store);
 static struct kobj_attribute kait_attr = __ATTR(kait, 0600, kait_show, kait_store);
+static struct kobj_attribute props_attr = __ATTR(props, 0600, props_show, props_store);
 
 static struct attribute *yasvara_hide_attrs[] = {
 	&akar_attr.attr,
 	&kait_attr.attr,
+	&props_attr.attr,
 	NULL,
 };
 
@@ -250,3 +324,187 @@ bool yasvara_is_zygote_or_child_slow(void)
 	return false;
 }
 #endif
+
+/*
+ * Transparent shadow /dev/__properties__ backing-file proxy for app UIDs.
+ * Keeps real dentry/inode/f_path/xattr/mtime untouched while serving compacted,
+ * zero-hole sanitized prop_area bytes for both mmap() and pread64()/read().
+ */
+#define YASVARA_SHADOW_PROP_DIR "/data/misc/yasvara_root/props"
+
+static ssize_t yasvara_shadow_prop_read_iter(struct kiocb *iocb,
+					     struct iov_iter *iter)
+{
+	struct file *backing = iocb->ki_filp->private_data;
+	struct backing_file_ctx ctx = {
+		.cred = backing->f_cred,
+		.user_file = iocb->ki_filp,
+	};
+
+	return backing_file_read_iter(backing, iter, iocb, 0, &ctx);
+}
+
+static ssize_t yasvara_shadow_prop_splice_read(struct file *in, loff_t *ppos,
+					       struct pipe_inode_info *pipe,
+					       size_t len, unsigned int flags)
+{
+	struct file *backing = in->private_data;
+	struct backing_file_ctx ctx = {
+		.cred = backing->f_cred,
+		.user_file = in,
+	};
+
+	return backing_file_splice_read(backing, ppos, pipe, len, flags, &ctx);
+}
+
+static int yasvara_shadow_prop_mmap(struct file *file,
+				    struct vm_area_struct *vma)
+{
+	struct file *backing = file->private_data;
+	struct backing_file_ctx ctx = {
+		.cred = backing->f_cred,
+		.user_file = file,
+	};
+
+	return backing_file_mmap(backing, vma, &ctx);
+}
+
+static int yasvara_shadow_prop_release(struct inode *inode, struct file *file)
+{
+	struct file *backing = file->private_data;
+
+	if (backing)
+		fput(backing);
+	return 0;
+}
+
+static const struct file_operations yasvara_shadow_prop_fops = {
+	.llseek		= generic_file_llseek,
+	.read_iter	= yasvara_shadow_prop_read_iter,
+	.splice_read	= yasvara_shadow_prop_splice_read,
+	.mmap		= yasvara_shadow_prop_mmap,
+	.release	= yasvara_shadow_prop_release,
+};
+
+static bool yasvara_current_is_rkp_mfg_exempt(void)
+{
+	char cmd[128];
+	int n;
+	char *colon;
+
+	n = get_cmdline(current, cmd, sizeof(cmd) - 1);
+	if (n <= 0)
+		return false;
+	cmd[n] = '\0';
+	colon = strchr(cmd, ':');
+	if (colon)
+		*colon = '\0';
+
+	if (!strcmp(cmd, "com.google.android.gms") ||
+	    !strncmp(cmd, "com.google.android.gms.", 23) ||
+	    !strcmp(cmd, "com.google.android.gsf") ||
+	    !strncmp(cmd, "com.google.process.g", 20) ||
+	    !strcmp(cmd, "com.android.vending") ||
+	    !strncmp(cmd, "com.android.vending.", 20) ||
+	    !strncmp(cmd, "com.android.camera", 18) ||
+	    !strncmp(cmd, "com.google.android.GoogleCamera", 31) ||
+	    !strncmp(cmd, "com.google.android.cameralite", 29) ||
+	    !strncmp(cmd, "com.google.android.apps.cameralite", 34) ||
+	    !strcmp(cmd, "com.android.rkpdapp") ||
+	    !strcmp(cmd, "org.yasvara.laras") ||
+	    !strcmp(cmd, "com.google.android.apps.photos") ||
+	    !strcmp(cmd, "com.snapchat.android"))
+		return true;
+	return false;
+}
+
+static bool yasvara_prop_area_is_shadowed(const char *name, bool *supports_rkp)
+{
+	*supports_rkp = false;
+	if (!strcmp(name, "u:object_r:build_prop:s0") ||
+	    !strcmp(name, "u:object_r:build_vendor_prop:s0") ||
+	    !strcmp(name, "u:object_r:build_odm_prop:s0")) {
+		*supports_rkp = true;
+		return true;
+	}
+	return !strcmp(name, "u:object_r:bootloader_prop:s0") ||
+	       !strcmp(name, "u:object_r:system_prop:s0") ||
+	       !strcmp(name, "u:object_r:shell_prop:s0") ||
+	       !strcmp(name, "u:object_r:vold_status_prop:s0") ||
+	       !strcmp(name, "u:object_r:usb_control_prop:s0") ||
+	       !strcmp(name, "u:object_r:vendor_usb_prop:s0") ||
+	       !strcmp(name, "u:object_r:init_service_status_prop:s0") ||
+	       !strcmp(name, "u:object_r:init_svc_debug_prop:s0") ||
+	       !strcmp(name, "u:object_r:boottime_prop:s0") ||
+	       !strcmp(name, "u:object_r:system_adbd_prop:s0") ||
+	       !strcmp(name, "u:object_r:adbd_prop:s0");
+}
+
+static struct file *yasvara_open_shadow_backing(const struct path *user_path,
+						const char *shadow_name)
+{
+	struct path shadow_path;
+	struct file *backing = NULL;
+	const struct cred *pcred, *old_cred;
+	int err;
+
+	rcu_read_lock();
+	pcred = rcu_dereference(yasvara_props_cred);
+	if (pcred)
+		pcred = get_cred_rcu(pcred);
+	rcu_read_unlock();
+	if (!pcred)
+		return NULL;
+
+	old_cred = override_creds(pcred);
+	err = kern_path(shadow_name, LOOKUP_FOLLOW, &shadow_path);
+	if (!err) {
+		if (d_is_reg(shadow_path.dentry)) {
+			struct file *f = backing_file_open(user_path,
+							   O_RDONLY | O_CLOEXEC,
+							   &shadow_path,
+							   pcred);
+			if (!IS_ERR(f))
+				backing = f;
+		}
+		path_put(&shadow_path);
+	}
+	revert_creds(old_cred);
+	put_cred(pcred);
+	return backing;
+}
+
+void yasvara_attach_shadow_prop_slow(struct file *file)
+{
+	struct name_snapshot name;
+	char path_buf[192];
+	bool supports_rkp = false;
+	struct file *backing = NULL;
+
+	if (!file->f_op || file->f_op->release || file->private_data)
+		return;
+
+	take_dentry_name_snapshot(&name, file->f_path.dentry);
+	if (!yasvara_prop_area_is_shadowed(name.name.name, &supports_rkp)) {
+		release_dentry_name_snapshot(&name);
+		return;
+	}
+
+	if (supports_rkp && !yasvara_current_is_rkp_mfg_exempt()) {
+		if (snprintf(path_buf, sizeof(path_buf), "%s/%s.rkp",
+			     YASVARA_SHADOW_PROP_DIR, name.name.name) < (int)sizeof(path_buf))
+			backing = yasvara_open_shadow_backing(&file->f_path, path_buf);
+	}
+	if (!backing) {
+		if (snprintf(path_buf, sizeof(path_buf), "%s/%s",
+			     YASVARA_SHADOW_PROP_DIR, name.name.name) < (int)sizeof(path_buf))
+			backing = yasvara_open_shadow_backing(&file->f_path, path_buf);
+	}
+	release_dentry_name_snapshot(&name);
+
+	if (!backing)
+		return;
+
+	file->private_data = backing;
+	file->f_op = &yasvara_shadow_prop_fops;
+}

@@ -116,6 +116,9 @@ static noinline bool yasvara_eval_mount(struct seq_file *m, struct vfsmount *mnt
 	if (!yasvara_hide_mounts_on() || !yasvara_is_app_uid())
 		return false;
 
+	if (READ_ONCE(r->yasvara_hidden))
+		return true;
+
 	if (yasvara_should_hide_mount_parts(fstype, NULL, NULL, devname) ||
 	    yasvara_is_forbidden_mount_str_n(mnt->mnt_root->d_name.name, NAME_MAX + 1) ||
 	    (r->mnt_mountpoint &&
@@ -179,6 +182,26 @@ out:
 	return err;
 }
 
+static inline int yasvara_remap_gid(const struct proc_mounts *p, int gid)
+{
+	unsigned int lo = 0, hi = p->yasvara_nr_gids;
+
+	if (likely(!p->yasvara_gids) || gid <= 0)
+		return gid;
+	while (lo < hi) {
+		unsigned int mid = lo + ((hi - lo) >> 1);
+		int v = p->yasvara_gids[mid];
+
+		if (v == gid)
+			return (int)(mid + 1);
+		if (v < gid)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return gid;
+}
+
 static int show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
 {
 	struct proc_mounts *p = m->private;
@@ -214,13 +237,13 @@ static int show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
 
 	/* Tagged fields ("foo:X" or "bar") */
 	if (IS_MNT_SHARED(r))
-		seq_printf(m, " shared:%i", r->mnt_group_id);
+		seq_printf(m, " shared:%i", yasvara_remap_gid(p, r->mnt_group_id));
 	if (IS_MNT_SLAVE(r)) {
 		int master = r->mnt_master->mnt_group_id;
 		int dom = get_dominating_id(r, &p->root);
-		seq_printf(m, " master:%i", master);
+		seq_printf(m, " master:%i", yasvara_remap_gid(p, master));
 		if (dom && dom != master)
-			seq_printf(m, " propagate_from:%i", dom);
+			seq_printf(m, " propagate_from:%i", yasvara_remap_gid(p, dom));
 	}
 	if (IS_MNT_UNBINDABLE(r))
 		seq_puts(m, " unbindable");
@@ -340,6 +363,11 @@ static int mounts_open_common(struct inode *inode, struct file *file,
 	p->ns = ns;
 	p->root = root;
 	p->show = show;
+	p->yasvara_gids = NULL;
+	p->yasvara_nr_gids = 0;
+	if (show == show_mountinfo && unlikely(yasvara_hide_mounts_on()) &&
+	    yasvara_is_app_uid())
+		yasvara_build_visible_gids(ns, &p->yasvara_gids, &p->yasvara_nr_gids);
 
 	return 0;
 
@@ -355,6 +383,7 @@ static int mounts_release(struct inode *inode, struct file *file)
 {
 	struct seq_file *m = file->private_data;
 	struct proc_mounts *p = m->private;
+	kfree(p->yasvara_gids);
 	path_put(&p->root);
 	put_mnt_ns(p->ns);
 	return seq_release_private(inode, file);

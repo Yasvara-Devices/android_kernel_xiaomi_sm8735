@@ -135,6 +135,8 @@ struct proc_mounts {
 	struct mnt_namespace *ns;
 	struct path root;
 	int (*show)(struct seq_file *, struct vfsmount *);
+	int *yasvara_gids;
+	unsigned int yasvara_nr_gids;
 };
 
 extern const struct seq_operations mounts_op;

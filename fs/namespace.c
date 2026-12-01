@@ -33,6 +33,7 @@
 #include <linux/shmem_fs.h>
 #include <linux/mnt_idmapping.h>
 #include <linux/nospec.h>
+#include <linux/sort.h>
 #include <linux/yasvara_hide.h>
 
 #include "pnode.h"
@@ -1031,7 +1032,21 @@ static bool yasvara_mount_is_hidden_rcu(const struct mount *m)
 	const char *root_name = root ? (const char *)smp_load_acquire(&root->d_name.name) : NULL;
 	const char *mp_name = mp ? (const char *)smp_load_acquire(&mp->d_name.name) : NULL;
 
-	return yasvara_is_mount_hidden_fast(fstype, devname, root_name, mp_name);
+	if (yasvara_is_mount_hidden_fast(fstype, devname, root_name, mp_name))
+		return true;
+	if (mp && mp_name && !strcmp(mp_name, "scratch")) {
+		const struct dentry *parent = READ_ONCE(mp->d_parent);
+		const char *pname = parent ? (const char *)smp_load_acquire(&parent->d_name.name) : NULL;
+		const struct mount *parent_mnt = READ_ONCE(m->mnt_parent);
+		const struct dentry *pmp = (parent_mnt && parent_mnt != m)
+			? READ_ONCE(parent_mnt->mnt_mountpoint) : NULL;
+		const char *pmp_name = pmp ? (const char *)smp_load_acquire(&pmp->d_name.name) : NULL;
+
+		if ((pname && !strcmp(pname, "mnt")) ||
+		    (pmp_name && !strcmp(pmp_name, "mnt")))
+			return true;
+	}
+	return false;
 }
 
 static void yasvara_refresh_mount_cache(struct mount *m)
@@ -1665,6 +1680,58 @@ const struct seq_operations mounts_op = {
 	.stop	= m_stop,
 	.show	= m_show,
 };
+
+static int yasvara_cmp_gid(const void *a, const void *b)
+{
+	int ia = *(const int *)a;
+	int ib = *(const int *)b;
+
+	return (ia > ib) - (ia < ib);
+}
+
+void yasvara_build_visible_gids(struct mnt_namespace *ns,
+				int **out_gids, unsigned int *out_nr)
+{
+	struct rb_node *node;
+	int *gids;
+	unsigned int cap, nr = 0, i, out = 0;
+
+	*out_gids = NULL;
+	*out_nr = 0;
+
+	cap = clamp_t(unsigned int, READ_ONCE(ns->nr_mounts) * 2, 64, 4096);
+	gids = kmalloc_array(cap, sizeof(int), GFP_KERNEL);
+	if (!gids)
+		return;
+
+	down_read(&namespace_sem);
+	for (node = rb_first(&ns->mounts); node; node = rb_next(node)) {
+		struct mount *r = node_to_mount(node);
+
+		if (READ_ONCE(r->yasvara_hidden))
+			continue;
+		if (IS_MNT_SHARED(r) && r->mnt_group_id > 0 && nr < cap)
+			gids[nr++] = r->mnt_group_id;
+		if (IS_MNT_SLAVE(r) && r->mnt_master &&
+		    r->mnt_master->mnt_group_id > 0 && nr < cap)
+			gids[nr++] = r->mnt_master->mnt_group_id;
+	}
+	up_read(&namespace_sem);
+
+	if (!nr) {
+		kfree(gids);
+		return;
+	}
+
+	sort(gids, nr, sizeof(int), yasvara_cmp_gid, NULL);
+	for (i = 0; i < nr; i++) {
+		if (!out || gids[i] != gids[out - 1])
+			gids[out++] = gids[i];
+	}
+
+	*out_gids = gids;
+	*out_nr = out;
+}
 
 #endif  /* CONFIG_PROC_FS */
 

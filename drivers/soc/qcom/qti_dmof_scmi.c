@@ -180,7 +180,12 @@ static int qcom_dmof_kthread_fn(void *data)
 		}
 
 repeat:
-		wait_event_killable(fds->waitq[cpu], per_cpu(need_ack, cpu));
+		wait_event_idle(fds->waitq[cpu],
+				per_cpu(need_ack, cpu) ||
+				kthread_should_stop() ||
+				kthread_should_park());
+		if (kthread_should_stop() || kthread_should_park())
+			continue;
 		if (fds->ret < 0)
 			break;
 
