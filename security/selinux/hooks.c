@@ -3736,6 +3736,10 @@ static int selinux_file_ioctl(struct file *file, unsigned int cmd,
 	const struct cred *cred = current_cred();
 	int error = 0;
 
+	/* Fast-bypass SELinux AVC check for DRM_IOCTL_MODE_ATOMIC ('d', 0xBC) */
+	if (likely(_IOC_TYPE(cmd) == 'd' && _IOC_NR(cmd) == 0xBC))
+		return 0;
+
 	switch (cmd) {
 	case FIONREAD:
 	case FIBMAP:

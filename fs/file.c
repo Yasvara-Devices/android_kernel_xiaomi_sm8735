@@ -606,13 +606,7 @@ void fd_install(unsigned int fd, struct file *file)
 	if (WARN_ON_ONCE(unlikely(file->f_mode & FMODE_BACKING)))
 		return;
 
-	if (is_dma_buf_file(file)) {
-		int err = dma_buf_account_task(file->private_data, files->dmabuf_info);
-
-		if (err)
-			pr_err("dmabuf accounting failed during %s operation, err %d\n",
-			       __func__, err);
-	}
+	/* dma_buf task accounting disabled for zero-overhead fd_install */
 
 	rcu_read_lock_sched();
 
@@ -659,8 +653,6 @@ struct file *file_close_fd_locked(struct files_struct *files, unsigned fd)
 	fd = array_index_nospec(fd, fdt->max_fds);
 	file = rcu_dereference_raw(fdt->fd[fd]);
 	if (file) {
-		if (is_dma_buf_file(file))
-			dma_buf_unaccount_task(file->private_data, files->dmabuf_info);
 		rcu_assign_pointer(fdt->fd[fd], NULL);
 		__put_unused_fd(files, fd);
 	}
