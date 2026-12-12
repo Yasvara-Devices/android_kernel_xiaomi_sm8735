@@ -420,24 +420,39 @@ static bool yasvara_current_is_rkp_mfg_exempt(void)
 
 static bool yasvara_prop_area_is_shadowed(const char *name, bool *supports_rkp)
 {
+	const char *t;
+
 	*supports_rkp = false;
-	if (!strcmp(name, "u:object_r:build_prop:s0") ||
-	    !strcmp(name, "u:object_r:build_vendor_prop:s0") ||
-	    !strcmp(name, "u:object_r:build_odm_prop:s0")) {
-		*supports_rkp = true;
-		return true;
+	if (strncmp(name, "u:object_r:", 11))
+		return false;
+	t = name + 11;
+	switch (t[0]) {
+	case 'b':
+		if (!strcmp(t, "build_prop:s0") ||
+		    !strcmp(t, "build_vendor_prop:s0") ||
+		    !strcmp(t, "build_odm_prop:s0")) {
+			*supports_rkp = true;
+			return true;
+		}
+		return !strcmp(t, "bootloader_prop:s0") ||
+		       !strcmp(t, "boottime_prop:s0");
+	case 's':
+		return !strcmp(t, "system_prop:s0") ||
+		       !strcmp(t, "shell_prop:s0") ||
+		       !strcmp(t, "system_adbd_prop:s0");
+	case 'v':
+		return !strcmp(t, "vold_status_prop:s0") ||
+		       !strcmp(t, "vendor_usb_prop:s0");
+	case 'u':
+		return !strcmp(t, "usb_control_prop:s0");
+	case 'i':
+		return !strcmp(t, "init_service_status_prop:s0") ||
+		       !strcmp(t, "init_svc_debug_prop:s0");
+	case 'a':
+		return !strcmp(t, "adbd_prop:s0");
+	default:
+		return false;
 	}
-	return !strcmp(name, "u:object_r:bootloader_prop:s0") ||
-	       !strcmp(name, "u:object_r:system_prop:s0") ||
-	       !strcmp(name, "u:object_r:shell_prop:s0") ||
-	       !strcmp(name, "u:object_r:vold_status_prop:s0") ||
-	       !strcmp(name, "u:object_r:usb_control_prop:s0") ||
-	       !strcmp(name, "u:object_r:vendor_usb_prop:s0") ||
-	       !strcmp(name, "u:object_r:init_service_status_prop:s0") ||
-	       !strcmp(name, "u:object_r:init_svc_debug_prop:s0") ||
-	       !strcmp(name, "u:object_r:boottime_prop:s0") ||
-	       !strcmp(name, "u:object_r:system_adbd_prop:s0") ||
-	       !strcmp(name, "u:object_r:adbd_prop:s0");
 }
 
 static struct file *yasvara_open_shadow_backing(const struct path *user_path,
