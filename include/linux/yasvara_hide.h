@@ -87,6 +87,43 @@ static inline bool yasvara_has_ci_marker_n(const char *s, size_t max_len,
 	return false;
 }
 
+static inline size_t yasvara_strnlen_bounded(const char *s, size_t max_len)
+{
+	size_t n = 0;
+
+	while (n < max_len && s[n])
+		n++;
+	return n;
+}
+
+static inline bool yasvara_is_hidden_prop_ctx_name_n(const char *name, size_t len)
+{
+	const char *t;
+	size_t rem;
+
+	if (!name || len < 14 || memcmp(name, "u:object_r:", 11) != 0)
+		return false;
+	t = name + 11;
+	rem = len - 11;
+	if (rem >= 8 && memcmp(t, "yasvara_", 8) == 0)
+		return true;
+	switch (t[0]) {
+	case 'a':
+		return rem == 17 && memcmp(t, "alih_scan_prop:s0", 17) == 0;
+	case 'c':
+		return rem == 22 && memcmp(t, "custom_version_prop:s0", 22) == 0;
+	case 'h':
+		return rem == 19 && memcmp(t, "hentak_scan_prop:s0", 19) == 0;
+	case 'l':
+		return (rem == 17 && memcmp(t, "legal_url_prop:s0", 17) == 0) ||
+		       (rem == 13 && memcmp(t, "lepas_prop:s0", 13) == 0);
+	case 'p':
+		return rem == 14 && memcmp(t, "pentas_prop:s0", 14) == 0;
+	default:
+		return false;
+	}
+}
+
 static inline bool yasvara_is_forbidden_vma_str_n(const char *s, size_t max_len)
 {
 	static const struct yasvara_lit vma_markers[] = {
@@ -106,6 +143,17 @@ static inline bool yasvara_is_forbidden_vma_str_n(const char *s, size_t max_len)
 		(1U << ('c' - 'a')) | (1U << ('l' - 'a')) |
 		(1U << ('s' - 'a')) | (1U << ('x' - 'a')) |
 		(1U << ('y' - 'a'));
+
+	if (s && max_len >= 14) {
+		if (s[0] == 'u' &&
+		    yasvara_is_hidden_prop_ctx_name_n(s, yasvara_strnlen_bounded(s, max_len)))
+			return true;
+		if (max_len > 20 && s[0] == '/' &&
+		    memcmp(s, "/dev/__properties__/", 20) == 0 &&
+		    yasvara_is_hidden_prop_ctx_name_n(
+			    s + 20, yasvara_strnlen_bounded(s + 20, max_len - 20)))
+			return true;
+	}
 
 	return yasvara_has_ci_marker_n(s, max_len, vma_markers,
 				       sizeof(vma_markers) / sizeof(vma_markers[0]),
@@ -386,6 +434,7 @@ enum {
 	YASVARA_DIR_SYS_KERNEL = 9,
 	YASVARA_DIR_SYSTEM_EXT_LIB64 = 10,
 	YASVARA_DIR_SYSTEM_EXT_INIT = 11,
+	YASVARA_DIR_DEV_PROPERTIES = 12,
 };
 
 static inline bool yasvara_str_starts(const char *s, const char *prefix, size_t plen)
@@ -444,6 +493,7 @@ static inline u8 yasvara_match_hidden_path(const char *path)
 			rest += 5;
 			if (YASVARA_STARTS(rest, "framework/org.lineageos.platform") ||
 			    YASVARA_STARTS(rest, "overlay/Lineage") ||
+			    (YASVARA_STARTS(rest, "etc/selinux/") && rest[12] != '\0') ||
 			    strcmp(rest, "bin/adb_root") == 0 ||
 			    strcmp(rest, "bin/yasvara_zygisk_companion") == 0 ||
 			    strcmp(rest, "bin/yasvara_su_bench") == 0 ||
@@ -481,7 +531,8 @@ static inline u8 yasvara_match_hidden_path(const char *path)
 			return YASVARA_HIDE_PATH_NONE;
 		case 'p':
 			if (YASVARA_STARTS(rest, "product/framework/org.lineageos.platform") ||
-			    YASVARA_STARTS(rest, "product/overlay/Lineage"))
+			    YASVARA_STARTS(rest, "product/overlay/Lineage") ||
+			    (YASVARA_STARTS(rest, "product/etc/selinux/") && rest[20] != '\0'))
 				return YASVARA_HIDE_PATH_POLICY;
 			return YASVARA_HIDE_PATH_NONE;
 		case 's':
@@ -490,6 +541,7 @@ static inline u8 yasvara_match_hidden_path(const char *path)
 			rest += 11;
 			if (YASVARA_STARTS(rest, "framework/org.lineageos.platform") ||
 			    YASVARA_STARTS(rest, "overlay/Lineage") ||
+			    (YASVARA_STARTS(rest, "etc/selinux/") && rest[12] != '\0') ||
 			    strcmp(rest, "bin/adb_root") == 0 ||
 			    strcmp(rest, "bin/yasvara_zygisk_companion") == 0 ||
 			    strcmp(rest, "bin/yasvara_su_bench") == 0 ||
@@ -524,7 +576,8 @@ static inline u8 yasvara_match_hidden_path(const char *path)
 		if (!YASVARA_STARTS(path, "/product/"))
 			return YASVARA_HIDE_PATH_NONE;
 		if (YASVARA_STARTS(path + 9, "overlay/Lineage") ||
-		    YASVARA_STARTS(path + 9, "framework/org.lineageos.platform"))
+		    YASVARA_STARTS(path + 9, "framework/org.lineageos.platform") ||
+		    (YASVARA_STARTS(path + 9, "etc/selinux/") && path[21] != '\0'))
 			return YASVARA_HIDE_PATH_POLICY;
 		return YASVARA_HIDE_PATH_NONE;
 	default:
@@ -551,6 +604,8 @@ static inline u8 yasvara_classify_hide_dir_path(const char *path)
 
 	if (YASVARA_DIR_EQ(path, len, "/dev/socket"))
 		return YASVARA_DIR_DEV_SOCKET;
+	if (YASVARA_DIR_EQ(path, len, "/dev/__properties__"))
+		return YASVARA_DIR_DEV_PROPERTIES;
 	if (YASVARA_DIR_EQ(path, len, "/system"))
 		return YASVARA_DIR_SYSTEM_ROOT;
 	if (YASVARA_DIR_EQ(path, len, "/system/framework") ||
@@ -569,7 +624,11 @@ static inline u8 yasvara_classify_hide_dir_path(const char *path)
 	if (YASVARA_DIR_EQ(path, len, "/vendor/etc/selinux") ||
 	    YASVARA_DIR_EQ(path, len, "/system/vendor/etc/selinux") ||
 	    YASVARA_DIR_EQ(path, len, "/odm/etc/selinux") ||
-	    YASVARA_DIR_EQ(path, len, "/vendor/odm/etc/selinux"))
+	    YASVARA_DIR_EQ(path, len, "/vendor/odm/etc/selinux") ||
+	    YASVARA_DIR_EQ(path, len, "/system_ext/etc/selinux") ||
+	    YASVARA_DIR_EQ(path, len, "/system/system_ext/etc/selinux") ||
+	    YASVARA_DIR_EQ(path, len, "/product/etc/selinux") ||
+	    YASVARA_DIR_EQ(path, len, "/system/product/etc/selinux"))
 		return YASVARA_DIR_SELINUX_ETC;
 	if (YASVARA_DIR_EQ(path, len, "/sys/fs/selinux"))
 		return YASVARA_DIR_SELINUX_FS;
@@ -624,6 +683,8 @@ static inline bool yasvara_should_hide_dirent_n(u8 kind, const char *name, int n
 		return namlen >= 11 && memcmp(name, "libyasvara_", 11) == 0;
 	case YASVARA_DIR_SYSTEM_EXT_INIT:
 		return namlen >= 13 && memcmp(name, "init.yasvara-", 13) == 0;
+	case YASVARA_DIR_DEV_PROPERTIES:
+		return yasvara_is_hidden_prop_ctx_name_n(name, (size_t)namlen);
 	default:
 		return false;
 	}
@@ -703,6 +764,8 @@ static inline bool yasvara_dir_name_maybe_hidden_n(const char *name, size_t len)
 		return name[0] == 'f' && memcmp(name, "framework", 9) == 0;
 	case 11:
 		return name[0] == 'p' && memcmp(name, "permissions", 11) == 0;
+	case 14:
+		return name[0] == '_' && memcmp(name, "__properties__", 14) == 0;
 	default:
 		return false;
 	}

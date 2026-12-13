@@ -430,7 +430,8 @@ static bool yasvara_prop_area_is_shadowed(const char *name, bool *supports_rkp)
 	case 'b':
 		if (!strcmp(t, "build_prop:s0") ||
 		    !strcmp(t, "build_vendor_prop:s0") ||
-		    !strcmp(t, "build_odm_prop:s0")) {
+		    !strcmp(t, "build_odm_prop:s0") ||
+		    !strcmp(t, "build_attestation_prop:s0")) {
 			*supports_rkp = true;
 			return true;
 		}
@@ -445,6 +446,8 @@ static bool yasvara_prop_area_is_shadowed(const char *name, bool *supports_rkp)
 		       !strcmp(t, "vendor_usb_prop:s0");
 	case 'u':
 		return !strcmp(t, "usb_control_prop:s0");
+	case 'f':
+		return !strcmp(t, "ffs_control_prop:s0");
 	case 'i':
 		return !strcmp(t, "init_service_status_prop:s0") ||
 		       !strcmp(t, "init_svc_debug_prop:s0");

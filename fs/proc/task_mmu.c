@@ -619,8 +619,8 @@ show_map_vma(struct seq_file *m, struct vm_area_struct *vma)
 	unsigned long start, end;
 	dev_t dev = 0;
 
-	if (vma->vm_file && yasvara_hide_maps_on() && yasvara_is_app_uid() &&
-	    yasvara_should_hide_vma_file(vma->vm_file))
+	if (vma->vm_file && (yasvara_hide_maps_on() || yasvara_shadow_props_on()) &&
+	    yasvara_is_app_uid() && yasvara_should_hide_vma_file(vma->vm_file))
 		return;
 
 	if (vma->vm_file) {
@@ -1656,12 +1656,13 @@ static inline void yasvara_rollup_vma(struct proc_maps_private *priv,
 				      struct mem_size_stats *mss,
 				      unsigned long start,
 				      unsigned long *last_vma_end,
-				      bool is_app)
+				      bool hide_vma,
+				      bool fold_exec)
 {
 	*last_vma_end = vma->vm_end;
-	if (is_app && vma->vm_file && yasvara_should_hide_vma_file(vma->vm_file))
+	if (hide_vma && vma->vm_file && yasvara_should_hide_vma_file(vma->vm_file))
 		return;
-	yasvara_gather_smap_stats_filtered(priv, vma, mss, start, is_app);
+	yasvara_gather_smap_stats_filtered(priv, vma, mss, start, fold_exec);
 }
 
 #define SEQ_PUT_DEC(str, val) \
@@ -1715,16 +1716,18 @@ static int show_smap(struct seq_file *m, void *v)
 	struct proc_maps_private *priv = m->private;
 	struct vm_area_struct *vma = v;
 	struct mem_size_stats mss = {};
-	bool is_app = yasvara_hide_maps_on() && yasvara_is_app_uid();
+	bool is_app = yasvara_is_app_uid();
+	bool hide_vma = is_app && (yasvara_hide_maps_on() || yasvara_shadow_props_on());
+	bool fold_exec = is_app && yasvara_hide_maps_on();
 
-	if (is_app && vma->vm_file && yasvara_should_hide_vma_file(vma->vm_file))
+	if (hide_vma && vma->vm_file && yasvara_should_hide_vma_file(vma->vm_file))
 		return 0;
 
 	if (!vma_data_pages(vma))
 		goto show_pad;
 
 	smap_gather_stats(priv, vma, &mss);
-	if (is_app && (vma->vm_flags & VM_EXEC))
+	if (fold_exec && (vma->vm_flags & VM_EXEC))
 		yasvara_fold_exec_smap_mss(&mss);
 
 	show_map_vma(m, vma);
@@ -1785,7 +1788,9 @@ static int show_smaps_rollup(struct seq_file *m, void *v)
 	if (!IS_ERR(vma))
 		vma_start = vma->vm_start;
 
-	bool is_app = yasvara_hide_maps_on() && yasvara_is_app_uid();
+	bool is_app = yasvara_is_app_uid();
+	bool hide_vma = is_app && (yasvara_hide_maps_on() || yasvara_shadow_props_on());
+	bool fold_exec = is_app && yasvara_hide_maps_on();
 
 	while (vma) {
 		if (IS_ERR(vma)) {
@@ -1801,11 +1806,11 @@ static int show_smaps_rollup(struct seq_file *m, void *v)
 			 * starting at last_vma_end.
 			 */
 			yasvara_rollup_vma(priv, vma, &mss, last_vma_end,
-					   &last_vma_end, is_app);
+					   &last_vma_end, hide_vma, fold_exec);
 		} else {
 			/* Found next unreported VMA, start from its beginning */
 			yasvara_rollup_vma(priv, vma, &mss, 0,
-					   &last_vma_end, is_app);
+					   &last_vma_end, hide_vma, fold_exec);
 		}
 
 		/*
