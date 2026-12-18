@@ -14,9 +14,63 @@
 #include <linux/string.h>
 #include <linux/types.h>
 #include <linux/uidgid.h>
+#include <linux/unaligned.h>
 #include <uapi/linux/magic.h>
 #include <uapi/linux/un.h>
 #endif
+
+#define YASVARA_LE32(a, b, c, d) \
+	((u32)(unsigned char)(a) | ((u32)(unsigned char)(b) << 8) | \
+	 ((u32)(unsigned char)(c) << 16) | ((u32)(unsigned char)(d) << 24))
+
+#define YASVARA_LE64(a, b, c, d, e, f, g, h) \
+	((u64)YASVARA_LE32(a, b, c, d) | ((u64)YASVARA_LE32(e, f, g, h) << 32))
+
+#ifdef __KERNEL__
+#define yasvara_get_unaligned_le32(p) get_unaligned_le32(p)
+#define yasvara_get_unaligned_le64(p) get_unaligned_le64(p)
+#else
+static inline u32 yasvara_get_unaligned_le32(const void *p)
+{
+	const unsigned char *b = (const unsigned char *)p;
+
+	return (u32)b[0] | ((u32)b[1] << 8) |
+	       ((u32)b[2] << 16) | ((u32)b[3] << 24);
+}
+
+static inline u64 yasvara_get_unaligned_le64(const void *p)
+{
+	const unsigned char *b = (const unsigned char *)p;
+
+	return (u64)yasvara_get_unaligned_le32(b) |
+	       ((u64)yasvara_get_unaligned_le32(b + 4) << 32);
+}
+#endif
+
+#define YASVARA_SWAR_LO		0x0101010101010101ULL
+#define YASVARA_SWAR_HI		0x8080808080808080ULL
+#define YASVARA_SWAR_CASE_BIT	0x2020202020202020ULL
+
+static inline u64 yasvara_swar_has_zero(u64 x)
+{
+	return (x - YASVARA_SWAR_LO) & ~x & YASVARA_SWAR_HI;
+}
+
+static inline u64 yasvara_swar_has_byte(u64 x, unsigned char b)
+{
+	return yasvara_swar_has_zero(x ^ (YASVARA_SWAR_LO * (u64)b));
+}
+
+/* Exact branchless ASCII 'A'..'Z' -> 'a'..'z' across 8 bytes without altering non-letters. */
+static inline u64 yasvara_swar_ascii_lower64(u64 w)
+{
+	u64 lo = w & ~YASVARA_SWAR_HI;
+	u64 ge_a = (lo + (YASVARA_SWAR_LO * (0x80U - (u64)'A'))) & YASVARA_SWAR_HI;
+	u64 gt_z = (lo + (YASVARA_SWAR_LO * (0x7fU - (u64)'Z'))) & YASVARA_SWAR_HI;
+	u64 is_upper = (ge_a & ~gt_z) & ~w;
+
+	return w | (is_upper >> 2);
+}
 
 struct yasvara_lit {
 	const char *str;
@@ -46,10 +100,45 @@ static inline bool yasvara_eq_ci_prefix_bounded(const char *s, size_t rem,
 	return true;
 }
 
+/* Caller guarantees s has at least lit->len readable non-NUL bytes. */
+static inline bool yasvara_eq_ci_prefix_exact(const char *s,
+					      const struct yasvara_lit *lit)
+{
+	size_t i = 0;
+
+	for (; i + 8 <= lit->len; i += 8) {
+		u64 sw = yasvara_swar_ascii_lower64(yasvara_get_unaligned_le64(s + i));
+		u64 lw = yasvara_get_unaligned_le64(lit->str + i);
+
+		if (sw != lw)
+			return false;
+	}
+	for (; i < lit->len; i++) {
+		if (yasvara_ascii_lower((unsigned char)s[i]) !=
+		    (unsigned char)lit->str[i])
+			return false;
+	}
+	return true;
+}
+
+static inline size_t yasvara_strnlen_bounded(const char *s, size_t max_len)
+{
+#ifdef __KERNEL__
+	return strnlen(s, max_len);
+#else
+	size_t n = 0;
+
+	while (n < max_len && s[n])
+		n++;
+	return n;
+#endif
+}
+
 /*
- * Fast single-pass case-insensitive substring matcher with a bitmask
- * (bits 0..25 for 'a'..'z', bit 26 for '/') so non-matching bytes skip
- * the marker table in a single bit test.
+ * Fast single-pass case-insensitive substring matcher with 64-bit SWAR
+ * 8B/iter first-char probing (| 0x2020202020202020ULL) and a bitmask
+ * (bits 0..25 for 'a'..'z', bit 26 for '/') so non-matching 8-byte chunks
+ * skip the marker table in a single branch.
  */
 #define YASVARA_SLASH_BIT (1U << 26)
 
@@ -57,12 +146,46 @@ static inline bool yasvara_has_ci_marker_n(const char *s, size_t max_len,
 					   const struct yasvara_lit *markers,
 					   size_t count, u32 first_mask)
 {
-	size_t i;
+	size_t len, i = 0;
 
-	if (!s)
+	if (!s || !max_len || !first_mask)
 		return false;
 
-	for (i = 0; i < max_len && s[i]; i++) {
+	len = yasvara_strnlen_bounded(s, max_len);
+
+	for (; i + 8 <= len; i += 8) {
+		u64 wl = yasvara_get_unaligned_le64(s + i) | YASVARA_SWAR_CASE_BIT;
+		u64 hits = 0;
+		u32 fm = first_mask;
+
+		if (fm & YASVARA_SLASH_BIT) {
+			hits |= yasvara_swar_has_byte(wl, '/');
+			fm &= ~YASVARA_SLASH_BIT;
+		}
+		while (fm) {
+			unsigned int bit = (unsigned int)__builtin_ctz(fm);
+
+			hits |= yasvara_swar_has_byte(wl, (unsigned char)('a' + bit));
+			fm &= fm - 1;
+		}
+		while (hits) {
+			unsigned int lane = (unsigned int)(__builtin_ctzll(hits) >> 3);
+			size_t pos = i + lane;
+			unsigned char c = yasvara_ascii_lower((unsigned char)s[pos]);
+			size_t rem = len - pos;
+			size_t m;
+
+			hits &= hits - 1;
+			for (m = 0; m < count; m++) {
+				if ((unsigned char)markers[m].str[0] == c &&
+				    rem >= markers[m].len &&
+				    yasvara_eq_ci_prefix_exact(s + pos, &markers[m]))
+					return true;
+			}
+		}
+	}
+
+	for (; i < len; i++) {
 		unsigned char c = yasvara_ascii_lower((unsigned char)s[i]);
 		u32 bit;
 		size_t m;
@@ -79,21 +202,12 @@ static inline bool yasvara_has_ci_marker_n(const char *s, size_t max_len,
 
 		for (m = 0; m < count; m++) {
 			if ((unsigned char)markers[m].str[0] == c &&
-			    yasvara_eq_ci_prefix_bounded(s + i, max_len - i,
-							 &markers[m]))
+			    len - i >= markers[m].len &&
+			    yasvara_eq_ci_prefix_exact(s + i, &markers[m]))
 				return true;
 		}
 	}
 	return false;
-}
-
-static inline size_t yasvara_strnlen_bounded(const char *s, size_t max_len)
-{
-	size_t n = 0;
-
-	while (n < max_len && s[n])
-		n++;
-	return n;
 }
 
 static inline bool yasvara_is_hidden_prop_ctx_name_n(const char *name, size_t len)
@@ -101,24 +215,44 @@ static inline bool yasvara_is_hidden_prop_ctx_name_n(const char *name, size_t le
 	const char *t;
 	size_t rem;
 
-	if (!name || len < 14 || memcmp(name, "u:object_r:", 11) != 0)
+	if (!name || len < 14 ||
+	    yasvara_get_unaligned_le64(name) != YASVARA_LE64('u', ':', 'o', 'b', 'j', 'e', 'c', 't') ||
+	    name[8] != '_' || name[9] != 'r' || name[10] != ':')
 		return false;
 	t = name + 11;
 	rem = len - 11;
-	if (rem >= 8 && memcmp(t, "yasvara_", 8) == 0)
+	if (rem >= 8 &&
+	    yasvara_get_unaligned_le64(t) == YASVARA_LE64('y', 'a', 's', 'v', 'a', 'r', 'a', '_'))
 		return true;
-	switch (t[0]) {
-	case 'a':
-		return rem == 17 && memcmp(t, "alih_scan_prop:s0", 17) == 0;
-	case 'c':
-		return rem == 22 && memcmp(t, "custom_version_prop:s0", 22) == 0;
-	case 'h':
-		return rem == 19 && memcmp(t, "hentak_scan_prop:s0", 19) == 0;
-	case 'l':
-		return (rem == 17 && memcmp(t, "legal_url_prop:s0", 17) == 0) ||
-		       (rem == 13 && memcmp(t, "lepas_prop:s0", 13) == 0);
-	case 'p':
-		return rem == 14 && memcmp(t, "pentas_prop:s0", 14) == 0;
+	switch (rem) {
+	case 13:
+		return yasvara_get_unaligned_le64(t) ==
+			       YASVARA_LE64('l', 'e', 'p', 'a', 's', '_', 'p', 'r') &&
+		       yasvara_get_unaligned_le32(t + 8) ==
+			       YASVARA_LE32('o', 'p', ':', 's') &&
+		       t[12] == '0';
+	case 14:
+		return yasvara_get_unaligned_le64(t) ==
+			       YASVARA_LE64('p', 'e', 'n', 't', 'a', 's', '_', 'p') &&
+		       memcmp(t + 8, "rop:s0", 6) == 0;
+	case 17:
+		if (t[0] == 'a')
+			return yasvara_get_unaligned_le64(t) ==
+				       YASVARA_LE64('a', 'l', 'i', 'h', '_', 's', 'c', 'a') &&
+			       memcmp(t + 8, "n_prop:s0", 9) == 0;
+		if (t[0] == 'l')
+			return yasvara_get_unaligned_le64(t) ==
+				       YASVARA_LE64('l', 'e', 'g', 'a', 'l', '_', 'u', 'r') &&
+			       memcmp(t + 8, "l_prop:s0", 9) == 0;
+		return false;
+	case 19:
+		return yasvara_get_unaligned_le64(t) ==
+			       YASVARA_LE64('h', 'e', 'n', 't', 'a', 'k', '_', 's') &&
+		       memcmp(t + 8, "can_prop:s0", 11) == 0;
+	case 22:
+		return yasvara_get_unaligned_le64(t) ==
+			       YASVARA_LE64('c', 'u', 's', 't', 'o', 'm', '_', 'v') &&
+		       memcmp(t + 8, "ersion_prop:s0", 14) == 0;
 	default:
 		return false;
 	}
@@ -452,132 +586,284 @@ static inline bool yasvara_is_adbd_name(const char *name)
 
 static inline bool yasvara_is_selinux_policy_name_n(const char *name, size_t len)
 {
-	if (len < 6 || memcmp(name, "policy", 6) != 0)
+	if (len < 6 ||
+	    yasvara_get_unaligned_le32(name) != YASVARA_LE32('p', 'o', 'l', 'i') ||
+	    name[4] != 'c' || name[5] != 'y')
 		return false;
 	return len == 6 || name[6] == '.' || name[6] == '-';
+}
+
+static inline u8 yasvara_match_system_ext_rest(const char *rest, size_t rem)
+{
+	if (rem < 12)
+		return YASVARA_HIDE_PATH_NONE;
+
+	switch (rest[0]) {
+	case 'f':
+		if (rem >= 23 &&
+		    yasvara_get_unaligned_le64(rest) ==
+			    YASVARA_LE64('f', 'r', 'a', 'm', 'e', 'w', 'o', 'r') &&
+		    rest[8] == 'k' && rest[9] == '/') {
+			const char *f = rest + 10;
+			size_t frem = rem - 10;
+
+			if (frem >= 22 &&
+			    yasvara_get_unaligned_le64(f) ==
+				    YASVARA_LE64('o', 'r', 'g', '.', 'l', 'i', 'n', 'e') &&
+			    memcmp(f + 8, "ageos.platform", 14) == 0)
+				return YASVARA_HIDE_PATH_POLICY;
+			if (frem >= 13 &&
+			    yasvara_get_unaligned_le64(f) ==
+				    YASVARA_LE64('y', 'a', 's', 'v', 'a', 'r', 'a', '-') &&
+			    yasvara_get_unaligned_le32(f + 8) ==
+				    YASVARA_LE32('k', 'a', 'i', 't') &&
+			    f[12] == '.')
+				return YASVARA_HIDE_PATH_KAIT_IDLE;
+			if (frem > 4 &&
+			    yasvara_get_unaligned_le32(f) ==
+				    YASVARA_LE32('o', 'a', 't', '/') &&
+			    strstr(f + 4, "yasvara-kait.") != NULL)
+				return YASVARA_HIDE_PATH_KAIT_IDLE;
+		}
+		return YASVARA_HIDE_PATH_NONE;
+	case 'o':
+		if (rem >= 15 &&
+		    yasvara_get_unaligned_le64(rest) ==
+			    YASVARA_LE64('o', 'v', 'e', 'r', 'l', 'a', 'y', '/') &&
+		    yasvara_get_unaligned_le32(rest + 8) ==
+			    YASVARA_LE32('L', 'i', 'n', 'e') &&
+		    rest[12] == 'a' && rest[13] == 'g' && rest[14] == 'e')
+			return YASVARA_HIDE_PATH_POLICY;
+		return YASVARA_HIDE_PATH_NONE;
+	case 'e':
+		if (rem > 12 &&
+		    yasvara_get_unaligned_le64(rest) ==
+			    YASVARA_LE64('e', 't', 'c', '/', 's', 'e', 'l', 'i') &&
+		    yasvara_get_unaligned_le32(rest + 8) ==
+			    YASVARA_LE32('n', 'u', 'x', '/'))
+			return YASVARA_HIDE_PATH_POLICY;
+		if (rem == 35 &&
+		    yasvara_get_unaligned_le64(rest) ==
+			    YASVARA_LE64('e', 't', 'c', '/', 'i', 'n', 'i', 't') &&
+		    memcmp(rest + 8, "/init.yasvara-system_ext.rc", 27) == 0)
+			return YASVARA_HIDE_PATH_POLICY;
+		return YASVARA_HIDE_PATH_NONE;
+	case 'b':
+		if (yasvara_get_unaligned_le32(rest) != YASVARA_LE32('b', 'i', 'n', '/'))
+			return YASVARA_HIDE_PATH_NONE;
+		if (rem == 12 &&
+		    yasvara_get_unaligned_le64(rest + 4) ==
+			    YASVARA_LE64('a', 'd', 'b', '_', 'r', 'o', 'o', 't'))
+			return YASVARA_HIDE_PATH_POLICY;
+		if (rem == 20 &&
+		    yasvara_get_unaligned_le64(rest + 4) ==
+			    YASVARA_LE64('y', 'a', 's', 'v', 'a', 'r', 'a', '_') &&
+		    yasvara_get_unaligned_le64(rest + 12) ==
+			    YASVARA_LE64('s', 'u', '_', 'b', 'e', 'n', 'c', 'h'))
+			return YASVARA_HIDE_PATH_POLICY;
+		if (rem == 28 &&
+		    yasvara_get_unaligned_le64(rest + 4) ==
+			    YASVARA_LE64('y', 'a', 's', 'v', 'a', 'r', 'a', '_') &&
+		    memcmp(rest + 12, "zygisk_companion", 16) == 0)
+			return YASVARA_HIDE_PATH_POLICY;
+		return YASVARA_HIDE_PATH_NONE;
+	case 'l':
+		if (rem == 26 &&
+		    yasvara_get_unaligned_le64(rest) ==
+			    YASVARA_LE64('l', 'i', 'b', '6', '4', '/', 'l', 'i') &&
+		    memcmp(rest + 8, "byasvara_zygisk.so", 18) == 0)
+			return YASVARA_HIDE_PATH_POLICY;
+		if (rem == 24 &&
+		    yasvara_get_unaligned_le64(rest) ==
+			    YASVARA_LE64('l', 'i', 'b', '6', '4', '/', 'l', 'i') &&
+		    memcmp(rest + 8, "byasvara_kait.so", 16) == 0)
+			return YASVARA_HIDE_PATH_KAIT_IDLE;
+		return YASVARA_HIDE_PATH_NONE;
+	default:
+		return YASVARA_HIDE_PATH_NONE;
+	}
 }
 
 static inline u8 yasvara_match_hidden_path(const char *path)
 {
 	const char *rest;
+	size_t len, rem;
+	u64 p8;
 
 	if (!path || path[0] != '/')
 		return YASVARA_HIDE_PATH_NONE;
+	len = strlen(path);
+	if (len < 9)
+		return YASVARA_HIDE_PATH_NONE;
 
-	switch (path[1]) {
-	case 'd':
-		if (YASVARA_STARTS(path, "/dev/socket/") &&
+	p8 = yasvara_get_unaligned_le64(path);
+	if (path[1] == 'd') {
+		if (p8 == YASVARA_LE64('/', 'd', 'a', 't', 'a', '/', 'a', 'd') &&
+		    path[8] == 'b' && (path[9] == '\0' || path[9] == '/'))
+			return YASVARA_HIDE_PATH_ADB;
+		if (len >= 16 &&
+		    p8 == YASVARA_LE64('/', 'd', 'e', 'v', '/', 's', 'o', 'c') &&
+		    yasvara_get_unaligned_le32(path + 8) == YASVARA_LE32('k', 'e', 't', '/') &&
 		    yasvara_is_adbd_name(path + 12))
 			return YASVARA_HIDE_PATH_ADB;
 		return YASVARA_HIDE_PATH_NONE;
+	}
+	if (len < 15)
+		return YASVARA_HIDE_PATH_NONE;
+
+	switch (path[1]) {
 	case 's':
-		if (path[2] != 'y' || path[3] != 's')
+		if ((u32)p8 != YASVARA_LE32('/', 's', 'y', 's'))
 			return YASVARA_HIDE_PATH_NONE;
 		if (path[4] == '/') {
-			if (YASVARA_STARTS(path + 5, "fs/selinux/policy")) {
+			if (len >= 22 &&
+			    yasvara_get_unaligned_le64(path + 5) ==
+				    YASVARA_LE64('f', 's', '/', 's', 'e', 'l', 'i', 'n') &&
+			    yasvara_get_unaligned_le64(path + 13) ==
+				    YASVARA_LE64('u', 'x', '/', 'p', 'o', 'l', 'i', 'c') &&
+			    path[21] == 'y') {
 				if (path[22] == '\0' || path[22] == '.' || path[22] == '-')
 					return YASVARA_HIDE_PATH_POLICY;
 				return YASVARA_HIDE_PATH_NONE;
 			}
-			if (YASVARA_STARTS(path + 5, "kernel/yasvara_hide") &&
+			if (len >= 24 &&
+			    yasvara_get_unaligned_le64(path + 5) ==
+				    YASVARA_LE64('k', 'e', 'r', 'n', 'e', 'l', '/', 'y') &&
+			    memcmp(path + 13, "asvara_hide", 11) == 0 &&
 			    (path[24] == '\0' || path[24] == '/'))
 				return YASVARA_HIDE_PATH_POLICY;
 			return YASVARA_HIDE_PATH_NONE;
 		}
-		if (path[4] != 't' || path[5] != 'e' || path[6] != 'm')
-			return YASVARA_HIDE_PATH_NONE;
-		rest = path + 7;
-		if (*rest == '_') {
-			if (!YASVARA_STARTS(rest, "_ext/"))
+		if (p8 == YASVARA_LE64('/', 's', 'y', 's', 't', 'e', 'm', '_')) {
+			if (yasvara_get_unaligned_le32(path + 8) != YASVARA_LE32('e', 'x', 't', '/'))
 				return YASVARA_HIDE_PATH_NONE;
-			rest += 5;
-			if (YASVARA_STARTS(rest, "framework/org.lineageos.platform") ||
-			    YASVARA_STARTS(rest, "overlay/Lineage") ||
-			    (YASVARA_STARTS(rest, "etc/selinux/") && rest[12] != '\0') ||
-			    strcmp(rest, "bin/adb_root") == 0 ||
-			    strcmp(rest, "bin/yasvara_zygisk_companion") == 0 ||
-			    strcmp(rest, "bin/yasvara_su_bench") == 0 ||
-			    strcmp(rest, "lib64/libyasvara_zygisk.so") == 0 ||
-			    strcmp(rest, "etc/init/init.yasvara-system_ext.rc") == 0)
-				return YASVARA_HIDE_PATH_POLICY;
-			if (strcmp(rest, "lib64/libyasvara_kait.so") == 0 ||
-			    YASVARA_STARTS(rest, "framework/yasvara-kait.") ||
-			    (YASVARA_STARTS(rest, "framework/oat/") &&
-			     strstr(rest + 14, "yasvara-kait.") != NULL))
-				return YASVARA_HIDE_PATH_KAIT_IDLE;
-			return YASVARA_HIDE_PATH_NONE;
+			return yasvara_match_system_ext_rest(path + 12, len - 12);
 		}
-		if (*rest != '/')
+		if (p8 != YASVARA_LE64('/', 's', 'y', 's', 't', 'e', 'm', '/'))
 			return YASVARA_HIDE_PATH_NONE;
-		rest++;
+		rest = path + 8;
+		rem = len - 8;
 		switch (rest[0]) {
 		case 'a':
-			if (YASVARA_STARTS(rest, "addon.d") &&
+			if (rem >= 7 &&
+			    yasvara_get_unaligned_le32(rest) == YASVARA_LE32('a', 'd', 'd', 'o') &&
+			    rest[4] == 'n' && rest[5] == '.' && rest[6] == 'd' &&
 			    (rest[7] == '\0' || rest[7] == '/'))
 				return YASVARA_HIDE_PATH_POLICY;
 			return YASVARA_HIDE_PATH_NONE;
 		case 'f':
-			if (!YASVARA_STARTS(rest, "framework/"))
+			if (rem < 14 ||
+			    yasvara_get_unaligned_le64(rest) !=
+				    YASVARA_LE64('f', 'r', 'a', 'm', 'e', 'w', 'o', 'r') ||
+			    rest[8] != 'k' || rest[9] != '/')
 				return YASVARA_HIDE_PATH_NONE;
 			rest += 10;
-			if (YASVARA_STARTS(rest, "org.lineageos.platform") ||
-			    (YASVARA_STARTS(rest, "oat/") &&
-			     strstr(rest + 4, "org.lineageos.platform") != NULL))
+			rem -= 10;
+			if (rem >= 22 &&
+			    yasvara_get_unaligned_le64(rest) ==
+				    YASVARA_LE64('o', 'r', 'g', '.', 'l', 'i', 'n', 'e') &&
+			    memcmp(rest + 8, "ageos.platform", 14) == 0)
+				return YASVARA_HIDE_PATH_POLICY;
+			if (rem > 4 &&
+			    yasvara_get_unaligned_le32(rest) == YASVARA_LE32('o', 'a', 't', '/') &&
+			    strstr(rest + 4, "org.lineageos.platform") != NULL)
 				return YASVARA_HIDE_PATH_POLICY;
 			return YASVARA_HIDE_PATH_NONE;
 		case 'e':
-			if (YASVARA_STARTS(rest, "etc/permissions/org.lineageos."))
+			if (rem >= 30 &&
+			    yasvara_get_unaligned_le64(rest) ==
+				    YASVARA_LE64('e', 't', 'c', '/', 'p', 'e', 'r', 'm') &&
+			    yasvara_get_unaligned_le64(rest + 8) ==
+				    YASVARA_LE64('i', 's', 's', 'i', 'o', 'n', 's', '/') &&
+			    memcmp(rest + 16, "org.lineageos.", 14) == 0)
 				return YASVARA_HIDE_PATH_POLICY;
 			return YASVARA_HIDE_PATH_NONE;
 		case 'p':
-			if (YASVARA_STARTS(rest, "product/framework/org.lineageos.platform") ||
-			    YASVARA_STARTS(rest, "product/overlay/Lineage") ||
-			    (YASVARA_STARTS(rest, "product/etc/selinux/") && rest[20] != '\0'))
+			if (rem < 21 ||
+			    yasvara_get_unaligned_le64(rest) !=
+				    YASVARA_LE64('p', 'r', 'o', 'd', 'u', 'c', 't', '/'))
+				return YASVARA_HIDE_PATH_NONE;
+			rest += 8;
+			rem -= 8;
+			if ((rem >= 32 &&
+			     yasvara_get_unaligned_le64(rest) ==
+				     YASVARA_LE64('f', 'r', 'a', 'm', 'e', 'w', 'o', 'r') &&
+			     memcmp(rest + 8, "k/org.lineageos.platform", 24) == 0) ||
+			    (rem >= 15 &&
+			     yasvara_get_unaligned_le64(rest) ==
+				     YASVARA_LE64('o', 'v', 'e', 'r', 'l', 'a', 'y', '/') &&
+			     yasvara_get_unaligned_le32(rest + 8) ==
+				     YASVARA_LE32('L', 'i', 'n', 'e') &&
+			     rest[12] == 'a' && rest[13] == 'g' && rest[14] == 'e') ||
+			    (rem > 12 &&
+			     yasvara_get_unaligned_le64(rest) ==
+				     YASVARA_LE64('e', 't', 'c', '/', 's', 'e', 'l', 'i') &&
+			     yasvara_get_unaligned_le32(rest + 8) ==
+				     YASVARA_LE32('n', 'u', 'x', '/')))
 				return YASVARA_HIDE_PATH_POLICY;
 			return YASVARA_HIDE_PATH_NONE;
 		case 's':
-			if (!YASVARA_STARTS(rest, "system_ext/"))
+			if (rem < 23 ||
+			    yasvara_get_unaligned_le64(rest) !=
+				    YASVARA_LE64('s', 'y', 's', 't', 'e', 'm', '_', 'e') ||
+			    rest[8] != 'x' || rest[9] != 't' || rest[10] != '/')
 				return YASVARA_HIDE_PATH_NONE;
-			rest += 11;
-			if (YASVARA_STARTS(rest, "framework/org.lineageos.platform") ||
-			    YASVARA_STARTS(rest, "overlay/Lineage") ||
-			    (YASVARA_STARTS(rest, "etc/selinux/") && rest[12] != '\0') ||
-			    strcmp(rest, "bin/adb_root") == 0 ||
-			    strcmp(rest, "bin/yasvara_zygisk_companion") == 0 ||
-			    strcmp(rest, "bin/yasvara_su_bench") == 0 ||
-			    strcmp(rest, "lib64/libyasvara_zygisk.so") == 0 ||
-			    strcmp(rest, "etc/init/init.yasvara-system_ext.rc") == 0)
-				return YASVARA_HIDE_PATH_POLICY;
-			if (strcmp(rest, "lib64/libyasvara_kait.so") == 0 ||
-			    YASVARA_STARTS(rest, "framework/yasvara-kait.") ||
-			    (YASVARA_STARTS(rest, "framework/oat/") &&
-			     strstr(rest + 14, "yasvara-kait.") != NULL))
-				return YASVARA_HIDE_PATH_KAIT_IDLE;
-			return YASVARA_HIDE_PATH_NONE;
+			return yasvara_match_system_ext_rest(rest + 11, rem - 11);
 		case 'v':
-			if (YASVARA_STARTS(rest, "vendor/etc/selinux/") &&
-			    rest[19] != '\0')
+			if (rem > 19 &&
+			    yasvara_get_unaligned_le64(rest) ==
+				    YASVARA_LE64('v', 'e', 'n', 'd', 'o', 'r', '/', 'e') &&
+			    memcmp(rest + 8, "tc/selinux/", 11) == 0)
 				return YASVARA_HIDE_PATH_POLICY;
 			return YASVARA_HIDE_PATH_NONE;
 		default:
 			return YASVARA_HIDE_PATH_NONE;
 		}
 	case 'v':
-		if (YASVARA_STARTS(path, "/vendor/etc/selinux/") && path[20] != '\0')
+		if (p8 != YASVARA_LE64('/', 'v', 'e', 'n', 'd', 'o', 'r', '/'))
+			return YASVARA_HIDE_PATH_NONE;
+		if (len > 20 &&
+		    yasvara_get_unaligned_le64(path + 8) ==
+			    YASVARA_LE64('e', 't', 'c', '/', 's', 'e', 'l', 'i') &&
+		    yasvara_get_unaligned_le32(path + 16) == YASVARA_LE32('n', 'u', 'x', '/'))
 			return YASVARA_HIDE_PATH_POLICY;
-		if (YASVARA_STARTS(path, "/vendor/odm/etc/selinux/") && path[24] != '\0')
+		if (len > 24 &&
+		    yasvara_get_unaligned_le64(path + 8) ==
+			    YASVARA_LE64('o', 'd', 'm', '/', 'e', 't', 'c', '/') &&
+		    yasvara_get_unaligned_le64(path + 16) ==
+			    YASVARA_LE64('s', 'e', 'l', 'i', 'n', 'u', 'x', '/'))
 			return YASVARA_HIDE_PATH_POLICY;
 		return YASVARA_HIDE_PATH_NONE;
 	case 'o':
-		if (YASVARA_STARTS(path, "/odm/etc/selinux/") && path[17] != '\0')
+		if (len > 17 &&
+		    p8 == YASVARA_LE64('/', 'o', 'd', 'm', '/', 'e', 't', 'c') &&
+		    yasvara_get_unaligned_le64(path + 8) ==
+			    YASVARA_LE64('/', 's', 'e', 'l', 'i', 'n', 'u', 'x') &&
+		    path[16] == '/')
 			return YASVARA_HIDE_PATH_POLICY;
 		return YASVARA_HIDE_PATH_NONE;
 	case 'p':
-		if (!YASVARA_STARTS(path, "/product/"))
+		if (len < 22 ||
+		    p8 != YASVARA_LE64('/', 'p', 'r', 'o', 'd', 'u', 'c', 't') ||
+		    path[8] != '/')
 			return YASVARA_HIDE_PATH_NONE;
-		if (YASVARA_STARTS(path + 9, "overlay/Lineage") ||
-		    YASVARA_STARTS(path + 9, "framework/org.lineageos.platform") ||
-		    (YASVARA_STARTS(path + 9, "etc/selinux/") && path[21] != '\0'))
+		rest = path + 9;
+		rem = len - 9;
+		if ((rem >= 15 &&
+		     yasvara_get_unaligned_le64(rest) ==
+			     YASVARA_LE64('o', 'v', 'e', 'r', 'l', 'a', 'y', '/') &&
+		     yasvara_get_unaligned_le32(rest + 8) ==
+			     YASVARA_LE32('L', 'i', 'n', 'e') &&
+		     rest[12] == 'a' && rest[13] == 'g' && rest[14] == 'e') ||
+		    (rem >= 32 &&
+		     yasvara_get_unaligned_le64(rest) ==
+			     YASVARA_LE64('f', 'r', 'a', 'm', 'e', 'w', 'o', 'r') &&
+		     memcmp(rest + 8, "k/org.lineageos.platform", 24) == 0) ||
+		    (rem > 12 &&
+		     yasvara_get_unaligned_le64(rest) ==
+			     YASVARA_LE64('e', 't', 'c', '/', 's', 'e', 'l', 'i') &&
+		     yasvara_get_unaligned_le32(rest + 8) ==
+			     YASVARA_LE32('n', 'u', 'x', '/')))
 			return YASVARA_HIDE_PATH_POLICY;
 		return YASVARA_HIDE_PATH_NONE;
 	default:
@@ -702,41 +988,145 @@ static inline bool yasvara_is_jdwp_control_bytes(unsigned short family,
 	return sun_path[0] == '\0' && memcmp(sun_path + 1, "jdwp-control", 12) == 0;
 }
 
+/*
+ * False-negative-free 64-bit Bloom bitmasks over name length and first/second
+ * bytes (dentry->d_name.hash is salted by parent dentry pointer via
+ * full_name_hash() so it cannot be used as a name-only Bloom key).
+ */
+#define YASVARA_PARENT_LEN_MASK		((1ULL << 3) | (1ULL << 7) | (1ULL << 12))
+#define YASVARA_PARENT_FIRST_MASK \
+	((1ULL << ('a' - 'a')) | (1ULL << ('s' - 'a')) | (1ULL << ('y' - 'a')))
+
+#define YASVARA_LEAF_LEN_MASK		((1ULL << 3) | (1ULL << 4) | (~0ULL << 6))
+#define YASVARA_LEAF_FIRST_MASK \
+	((1ULL << ('L' - 'L')) | (1ULL << ('a' - 'L')) | \
+	 (1ULL << ('i' - 'L')) | (1ULL << ('l' - 'L')) | \
+	 (1ULL << ('o' - 'L')) | (1ULL << ('p' - 'L')) | \
+	 (1ULL << ('y' - 'L')))
+#define YASVARA_LEAF_SECOND_MASK \
+	((1ULL << ('a' - 'a')) | (1ULL << ('d' - 'a')) | \
+	 (1ULL << ('i' - 'a')) | (1ULL << ('n' - 'a')) | \
+	 (1ULL << ('o' - 'a')) | (1ULL << ('r' - 'a')))
+
+#define YASVARA_DIR_LEN_MASK \
+	((1ULL << 3) | (1ULL << 4) | (1ULL << 5) | (1ULL << 6) | \
+	 (1ULL << 7) | (1ULL << 9) | (1ULL << 11) | (1ULL << 14))
+#define YASVARA_DIR_FIRST_MASK \
+	((1ULL << ('_' - '_')) | (1ULL << ('b' - '_')) | \
+	 (1ULL << ('f' - '_')) | (1ULL << ('i' - '_')) | \
+	 (1ULL << ('k' - '_')) | (1ULL << ('l' - '_')) | \
+	 (1ULL << ('o' - '_')) | (1ULL << ('p' - '_')) | \
+	 (1ULL << ('s' - '_')))
+
 static inline bool yasvara_parent_name_maybe_hidden_n(const char *name, size_t len)
 {
-	if (!name)
+	unsigned int c0;
+
+	if (!name || len > 12 || !(YASVARA_PARENT_LEN_MASK & (1ULL << len)))
 		return false;
+	c0 = (unsigned int)((unsigned char)name[0] - (unsigned char)'a');
+	if (c0 >= 64 || !(YASVARA_PARENT_FIRST_MASK & (1ULL << c0)))
+		return false;
+	if (len == 3)
+		return name[0] == 'a' && name[1] == 'd' && name[2] == 'b';
 	if (len == 7) {
-		return (name[0] == 's' && memcmp(name, "selinux", 7) == 0) ||
-		       (name[0] == 'a' && memcmp(name, "addon.d", 7) == 0);
+		u32 p4 = yasvara_get_unaligned_le32(name);
+
+		if (p4 == YASVARA_LE32('s', 'e', 'l', 'i'))
+			return name[4] == 'n' && name[5] == 'u' && name[6] == 'x';
+		if (p4 == YASVARA_LE32('a', 'd', 'd', 'o'))
+			return name[4] == 'n' && name[5] == '.' && name[6] == 'd';
+		return false;
 	}
-	return len == 12 && name[0] == 'y' && memcmp(name, "yasvara_hide", 12) == 0;
+	return yasvara_get_unaligned_le64(name) ==
+		       YASVARA_LE64('y', 'a', 's', 'v', 'a', 'r', 'a', '_') &&
+	       yasvara_get_unaligned_le32(name + 8) == YASVARA_LE32('h', 'i', 'd', 'e');
 }
 
 static inline bool yasvara_leaf_name_maybe_hidden_n(const char *name, size_t len)
 {
-	if (len < 4 || !name)
+	unsigned int c0, c1;
+
+	if (!name || (len < 64 && !(YASVARA_LEAF_LEN_MASK & (1ULL << len))))
 		return false;
+	c0 = (unsigned int)((unsigned char)name[0] - (unsigned char)'L');
+	if (c0 >= 64 || !(YASVARA_LEAF_FIRST_MASK & (1ULL << c0)))
+		return false;
+	c1 = (unsigned int)((unsigned char)name[1] - (unsigned char)'a');
+	if (c1 >= 64 || !(YASVARA_LEAF_SECOND_MASK & (1ULL << c1)))
+		return false;
+
 	switch (name[0]) {
-	case 'a':
-		return ((len == 4 || len == 11) && memcmp(name, "adbd", 4) == 0) ||
-		       (len == 7 && memcmp(name, "addon.d", 7) == 0) ||
-		       (len == 8 && memcmp(name, "adb_root", 8) == 0);
+	case 'a': {
+		u32 p4;
+
+		if (len == 3)
+			return name[1] == 'd' && name[2] == 'b';
+		p4 = yasvara_get_unaligned_le32(name);
+
+		if ((len == 4 || len == 11) && p4 == YASVARA_LE32('a', 'd', 'b', 'd'))
+			return true;
+		if (len == 7 && p4 == YASVARA_LE32('a', 'd', 'd', 'o') &&
+		    name[4] == 'n' && name[5] == '.' && name[6] == 'd')
+			return true;
+		return len == 8 &&
+		       yasvara_get_unaligned_le64(name) ==
+			       YASVARA_LE64('a', 'd', 'b', '_', 'r', 'o', 'o', 't');
+	}
 	case 'i':
-		return len >= 13 && memcmp(name, "init.yasvara-", 13) == 0;
+		return len >= 13 &&
+		       yasvara_get_unaligned_le64(name) ==
+			       YASVARA_LE64('i', 'n', 'i', 't', '.', 'y', 'a', 's') &&
+		       yasvara_get_unaligned_le32(name + 8) ==
+			       YASVARA_LE32('v', 'a', 'r', 'a') &&
+		       name[12] == '-';
 	case 'l':
-		return len >= 11 && memcmp(name, "libyasvara_", 11) == 0;
+		return len >= 11 &&
+		       yasvara_get_unaligned_le64(name) ==
+			       YASVARA_LE64('l', 'i', 'b', 'y', 'a', 's', 'v', 'a') &&
+		       name[8] == 'r' && name[9] == 'a' && name[10] == '_';
 	case 'p':
 		return len >= 6 && yasvara_is_selinux_policy_name_n(name, len);
 	case 'o':
-		return len >= 14 && memcmp(name, "org.lineageos.", 14) == 0;
+		return len >= 14 &&
+		       yasvara_get_unaligned_le64(name) ==
+			       YASVARA_LE64('o', 'r', 'g', '.', 'l', 'i', 'n', 'e') &&
+		       yasvara_get_unaligned_le32(name + 8) ==
+			       YASVARA_LE32('a', 'g', 'e', 'o') &&
+		       name[12] == 's' && name[13] == '.';
 	case 'L':
-		return len >= 7 && memcmp(name, "Lineage", 7) == 0;
-	case 'y':
-		return (len == 12 && memcmp(name, "yasvara_hide", 12) == 0) ||
-		       (len >= 13 && memcmp(name, "yasvara-kait.", 13) == 0) ||
-		       (len == 24 && memcmp(name, "yasvara_zygisk_companion", 24) == 0) ||
-		       (len == 16 && memcmp(name, "yasvara_su_bench", 16) == 0);
+		return len >= 7 &&
+		       yasvara_get_unaligned_le32(name) == YASVARA_LE32('L', 'i', 'n', 'e') &&
+		       name[4] == 'a' && name[5] == 'g' && name[6] == 'e';
+	case 'y': {
+		u64 p8;
+
+		if (len < 12)
+			return false;
+		p8 = yasvara_get_unaligned_le64(name);
+		if (p8 == YASVARA_LE64('y', 'a', 's', 'v', 'a', 'r', 'a', '-'))
+			return len >= 13 &&
+			       yasvara_get_unaligned_le32(name + 8) ==
+				       YASVARA_LE32('k', 'a', 'i', 't') &&
+			       name[12] == '.';
+		if (p8 != YASVARA_LE64('y', 'a', 's', 'v', 'a', 'r', 'a', '_'))
+			return false;
+		switch (len) {
+		case 12:
+			return yasvara_get_unaligned_le32(name + 8) ==
+			       YASVARA_LE32('h', 'i', 'd', 'e');
+		case 16:
+			return yasvara_get_unaligned_le64(name + 8) ==
+			       YASVARA_LE64('s', 'u', '_', 'b', 'e', 'n', 'c', 'h');
+		case 24:
+			return yasvara_get_unaligned_le64(name + 8) ==
+				       YASVARA_LE64('z', 'y', 'g', 'i', 's', 'k', '_', 'c') &&
+			       yasvara_get_unaligned_le64(name + 16) ==
+				       YASVARA_LE64('o', 'm', 'p', 'a', 'n', 'i', 'o', 'n');
+		default:
+			return false;
+		}
+	}
 	default:
 		return false;
 	}
@@ -744,28 +1134,51 @@ static inline bool yasvara_leaf_name_maybe_hidden_n(const char *name, size_t len
 
 static inline bool yasvara_dir_name_maybe_hidden_n(const char *name, size_t len)
 {
-	if (!name)
+	unsigned int c0;
+
+	if (!name || len > 14 || !(YASVARA_DIR_LEN_MASK & (1ULL << len)))
 		return false;
+	c0 = (unsigned int)((unsigned char)name[0] - (unsigned char)'_');
+	if (c0 >= 64 || !(YASVARA_DIR_FIRST_MASK & (1ULL << c0)))
+		return false;
+
 	switch (len) {
 	case 3:
-		return name[0] == 'b' && memcmp(name, "bin", 3) == 0;
+		return name[0] == 'b' && name[1] == 'i' && name[2] == 'n';
 	case 4:
-		return name[0] == 'i' && memcmp(name, "init", 4) == 0;
+		return yasvara_get_unaligned_le32(name) == YASVARA_LE32('i', 'n', 'i', 't');
 	case 5:
-		return name[0] == 'l' && memcmp(name, "lib64", 5) == 0;
-	case 6:
-		return (name[0] == 's' && memcmp(name, "socket", 6) == 0) ||
-		       (name[0] == 's' && memcmp(name, "system", 6) == 0) ||
-		       (name[0] == 'k' && memcmp(name, "kernel", 6) == 0);
-	case 7:
-		return (name[0] == 'o' && memcmp(name, "overlay", 7) == 0) ||
-		       (name[0] == 's' && memcmp(name, "selinux", 7) == 0);
+		return yasvara_get_unaligned_le32(name) == YASVARA_LE32('l', 'i', 'b', '6') &&
+		       name[4] == '4';
+	case 6: {
+		u32 p4 = yasvara_get_unaligned_le32(name);
+
+		return (p4 == YASVARA_LE32('s', 'o', 'c', 'k') && name[4] == 'e' && name[5] == 't') ||
+		       (p4 == YASVARA_LE32('s', 'y', 's', 't') && name[4] == 'e' && name[5] == 'm') ||
+		       (p4 == YASVARA_LE32('k', 'e', 'r', 'n') && name[4] == 'e' && name[5] == 'l');
+	}
+	case 7: {
+		u32 p4 = yasvara_get_unaligned_le32(name);
+
+		return (p4 == YASVARA_LE32('o', 'v', 'e', 'r') &&
+			name[4] == 'l' && name[5] == 'a' && name[6] == 'y') ||
+		       (p4 == YASVARA_LE32('s', 'e', 'l', 'i') &&
+			name[4] == 'n' && name[5] == 'u' && name[6] == 'x');
+	}
 	case 9:
-		return name[0] == 'f' && memcmp(name, "framework", 9) == 0;
+		return yasvara_get_unaligned_le64(name) ==
+			       YASVARA_LE64('f', 'r', 'a', 'm', 'e', 'w', 'o', 'r') &&
+		       name[8] == 'k';
 	case 11:
-		return name[0] == 'p' && memcmp(name, "permissions", 11) == 0;
+		return yasvara_get_unaligned_le64(name) ==
+			       YASVARA_LE64('p', 'e', 'r', 'm', 'i', 's', 's', 'i') &&
+		       name[8] == 'o' && name[9] == 'n' && name[10] == 's';
 	case 14:
-		return name[0] == '_' && memcmp(name, "__properties__", 14) == 0;
+		return yasvara_get_unaligned_le64(name) ==
+			       YASVARA_LE64('_', '_', 'p', 'r', 'o', 'p', 'e', 'r') &&
+		       yasvara_get_unaligned_le32(name + 8) ==
+			       YASVARA_LE32('t', 'i', 'e', 's') &&
+		       name[12] == '_' && name[13] == '_';
 	default:
 		return false;
 	}
@@ -777,14 +1190,17 @@ u8 yasvara_classify_hide_dir_slow(const struct path *path);
 
 static inline bool yasvara_qstr_is_hidden_parent(const struct qstr *q)
 {
-	return yasvara_parent_name_maybe_hidden_n((const char *)q->name, q->len);
+	u32 len = READ_ONCE(q->len);
+
+	if (len > 12 || !(YASVARA_PARENT_LEN_MASK & (1ULL << len)))
+		return false;
+	return yasvara_parent_name_maybe_hidden_n((const char *)READ_ONCE(q->name), len);
 }
 
 /* Sub-nanosecond RCU dentry prefilter: rejects >99.99% of paths before ever calling d_path(). */
 static inline bool yasvara_dentry_maybe_hidden(const struct dentry *dentry)
 {
 	const struct dentry *parent, *gp;
-	const unsigned char *name;
 	u32 len;
 	bool hit = false;
 
@@ -792,8 +1208,9 @@ static inline bool yasvara_dentry_maybe_hidden(const struct dentry *dentry)
 		return false;
 	rcu_read_lock();
 	len = READ_ONCE(dentry->d_name.len);
-	name = READ_ONCE(dentry->d_name.name);
-	hit = yasvara_leaf_name_maybe_hidden_n((const char *)name, len);
+	if (len >= 64 || (YASVARA_LEAF_LEN_MASK & (1ULL << len)))
+		hit = yasvara_leaf_name_maybe_hidden_n(
+			(const char *)READ_ONCE(dentry->d_name.name), len);
 	if (!hit) {
 		parent = READ_ONCE(dentry->d_parent);
 		if (parent && parent != dentry) {
@@ -813,16 +1230,16 @@ static inline bool yasvara_dentry_maybe_hidden(const struct dentry *dentry)
 
 static inline bool yasvara_dentry_maybe_hide_dir(const struct dentry *dentry)
 {
-	const unsigned char *name;
 	u32 len;
-	bool hit;
+	bool hit = false;
 
 	if (unlikely(!dentry))
 		return false;
 	rcu_read_lock();
 	len = READ_ONCE(dentry->d_name.len);
-	name = READ_ONCE(dentry->d_name.name);
-	hit = yasvara_dir_name_maybe_hidden_n((const char *)name, len);
+	if (len <= 14 && (YASVARA_DIR_LEN_MASK & (1ULL << len)))
+		hit = yasvara_dir_name_maybe_hidden_n(
+			(const char *)READ_ONCE(dentry->d_name.name), len);
 	rcu_read_unlock();
 	return hit;
 }

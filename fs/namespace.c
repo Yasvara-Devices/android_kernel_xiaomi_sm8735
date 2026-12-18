@@ -5529,6 +5529,9 @@ static noinline bool yasvara_eval_ns_mount(struct mount *r,
 	if (!yasvara_hide_mounts_on() || !yasvara_is_app_uid())
 		return false;
 
+	if (READ_ONCE(r->yasvara_hidden))
+		return true;
+
 	if (yasvara_should_hide_mount_parts(fstype, NULL, NULL, devname) ||
 	    yasvara_is_forbidden_mount_str_n(mnt->mnt_root->d_name.name, NAME_MAX + 1) ||
 	    (r->mnt_mountpoint &&

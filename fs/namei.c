@@ -1771,17 +1771,26 @@ static inline int may_lookup(struct mnt_idmap *idmap,
 		return 0;
 
 	// If we failed, and we weren't in LOOKUP_RCU, it's final
-	if (!(nd->flags & LOOKUP_RCU))
+	if (!(nd->flags & LOOKUP_RCU)) {
+		if (unlikely(err == -EACCES && yasvara_should_hide_stat(&nd->path)))
+			return -ENOENT;
 		return err;
+	}
 
 	// Drop out of RCU mode to make sure it wasn't transient
 	if (!try_to_unlazy(nd))
 		return -ECHILD;	// redo it all non-lazy
 
-	if (err != -ECHILD)	// hard error
+	if (err != -ECHILD) {	// hard error
+		if (unlikely(err == -EACCES && yasvara_should_hide_stat(&nd->path)))
+			return -ENOENT;
 		return err;
+	}
 
-	return inode_permission(idmap, nd->inode, MAY_EXEC);
+	err = inode_permission(idmap, nd->inode, MAY_EXEC);
+	if (unlikely(err == -EACCES && yasvara_should_hide_stat(&nd->path)))
+		return -ENOENT;
+	return err;
 }
 
 static int reserve_stack(struct nameidata *nd, struct path *link)

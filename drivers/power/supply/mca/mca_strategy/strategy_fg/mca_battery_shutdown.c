@@ -171,10 +171,10 @@ int mca_battery_shutdown_parse_dt(void *data)
 
 	for (retry = 1; retry <= BATT_SHUTDOWN_NAME_RETRY; retry++) {
 		(void)platform_fg_ops_get_device_name(FG_IC_MASTER, &dev_name);
-		msleep(BATT_SHUTDOWN_NAME_RETRY_MS);
-		mca_log_err("retry get device name:%d\n", retry);
 		if (dev_name)
 			break;
+		msleep(BATT_SHUTDOWN_NAME_RETRY_MS);
+		mca_log_err("retry get device name:%d\n", retry);
 	}
 	if (dev_name) {
 		mca_log_err("CN device name: %s\n", dev_name);

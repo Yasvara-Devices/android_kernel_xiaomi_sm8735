@@ -10,6 +10,7 @@
  */
 
 #include <linux/backing-file.h>
+#include <linux/crc32.h>
 #include <linux/cred.h>
 #include <linux/dcache.h>
 #include <linux/file.h>
@@ -418,44 +419,135 @@ static bool yasvara_current_is_rkp_mfg_exempt(void)
 	return false;
 }
 
+#define YASVARA_SHADOW_PROP_LEN_MASK \
+	((1ULL << 12) | (1ULL << 13) | (1ULL << 14) | (1ULL << 16) | \
+	 (1ULL << 17) | (1ULL << 18) | (1ULL << 19) | (1ULL << 20) | \
+	 (1ULL << 22) | (1ULL << 25) | (1ULL << 27))
+
 static bool yasvara_prop_area_is_shadowed(const char *name, bool *supports_rkp)
 {
 	const char *t;
+	size_t len, tlen;
 
 	*supports_rkp = false;
-	if (strncmp(name, "u:object_r:", 11))
+	len = strlen(name);
+	if (len < 11 + 12 || len > 11 + 27)
+		return false;
+	tlen = len - 11;
+	if (!(YASVARA_SHADOW_PROP_LEN_MASK & (1ULL << tlen)))
+		return false;
+	if (get_unaligned_le64(name) !=
+		    YASVARA_LE64('u', ':', 'o', 'b', 'j', 'e', 'c', 't') ||
+	    name[8] != '_' || name[9] != 'r' || name[10] != ':')
 		return false;
 	t = name + 11;
-	switch (t[0]) {
-	case 'b':
-		if (!strcmp(t, "build_prop:s0") ||
-		    !strcmp(t, "build_vendor_prop:s0") ||
-		    !strcmp(t, "build_odm_prop:s0") ||
-		    !strcmp(t, "build_attestation_prop:s0")) {
+
+#if IS_BUILTIN(CONFIG_CRC32)
+	/*
+	 * Hardware CRC32C fast-path on ARM64 (arch/arm64/lib/crc32.S patches
+	 * __crc32c_le via alternative_if_not ARM64_HAS_CRC32). Every case
+	 * verifies exact length + memcmp to guarantee zero false positives.
+	 */
+	switch (__crc32c_le(0U, (const unsigned char *)t, tlen)) {
+	case 0x64016ab7U:
+		if (tlen == 13 && memcmp(t, "build_prop:s0", 13) == 0) {
 			*supports_rkp = true;
 			return true;
 		}
-		return !strcmp(t, "bootloader_prop:s0") ||
-		       !strcmp(t, "boottime_prop:s0");
-	case 's':
-		return !strcmp(t, "system_prop:s0") ||
-		       !strcmp(t, "shell_prop:s0") ||
-		       !strcmp(t, "system_adbd_prop:s0");
-	case 'v':
-		return !strcmp(t, "vold_status_prop:s0") ||
-		       !strcmp(t, "vendor_usb_prop:s0");
-	case 'u':
-		return !strcmp(t, "usb_control_prop:s0");
-	case 'f':
-		return !strcmp(t, "ffs_control_prop:s0");
-	case 'i':
-		return !strcmp(t, "init_service_status_prop:s0") ||
-		       !strcmp(t, "init_svc_debug_prop:s0");
-	case 'a':
-		return !strcmp(t, "adbd_prop:s0");
+		return false;
+	case 0xd1f909a2U:
+		if (tlen == 20 && memcmp(t, "build_vendor_prop:s0", 20) == 0) {
+			*supports_rkp = true;
+			return true;
+		}
+		return false;
+	case 0xf908a41bU:
+		if (tlen == 17 && memcmp(t, "build_odm_prop:s0", 17) == 0) {
+			*supports_rkp = true;
+			return true;
+		}
+		return false;
+	case 0x80d9b1d7U:
+		if (tlen == 25 && memcmp(t, "build_attestation_prop:s0", 25) == 0) {
+			*supports_rkp = true;
+			return true;
+		}
+		return false;
+	case 0xdf95b390U:
+		return tlen == 18 && memcmp(t, "bootloader_prop:s0", 18) == 0;
+	case 0xea3a2faeU:
+		return tlen == 16 && memcmp(t, "boottime_prop:s0", 16) == 0;
+	case 0xa407bc44U:
+		return tlen == 14 && memcmp(t, "system_prop:s0", 14) == 0;
+	case 0x766b61beU:
+		return tlen == 13 && memcmp(t, "shell_prop:s0", 13) == 0;
+	case 0x1e7a78c6U:
+		return tlen == 19 && memcmp(t, "system_adbd_prop:s0", 19) == 0;
+	case 0x90f80261U:
+		return tlen == 19 && memcmp(t, "vold_status_prop:s0", 19) == 0;
+	case 0xc6abf7f2U:
+		return tlen == 18 && memcmp(t, "vendor_usb_prop:s0", 18) == 0;
+	case 0xf44866c6U:
+		return tlen == 19 && memcmp(t, "usb_control_prop:s0", 19) == 0;
+	case 0xffa3bb58U:
+		return tlen == 19 && memcmp(t, "ffs_control_prop:s0", 19) == 0;
+	case 0x2e58b1d6U:
+		return tlen == 27 && memcmp(t, "init_service_status_prop:s0", 27) == 0;
+	case 0xf62a3439U:
+		return tlen == 22 && memcmp(t, "init_svc_debug_prop:s0", 22) == 0;
+	case 0x489e62fdU:
+		return tlen == 12 && memcmp(t, "adbd_prop:s0", 12) == 0;
 	default:
 		return false;
 	}
+#else
+	switch (tlen) {
+	case 12:
+		return memcmp(t, "adbd_prop:s0", 12) == 0;
+	case 13:
+		if (memcmp(t, "build_prop:s0", 13) == 0) {
+			*supports_rkp = true;
+			return true;
+		}
+		return memcmp(t, "shell_prop:s0", 13) == 0;
+	case 14:
+		return memcmp(t, "system_prop:s0", 14) == 0;
+	case 16:
+		return memcmp(t, "boottime_prop:s0", 16) == 0;
+	case 17:
+		if (memcmp(t, "build_odm_prop:s0", 17) == 0) {
+			*supports_rkp = true;
+			return true;
+		}
+		return false;
+	case 18:
+		return memcmp(t, "bootloader_prop:s0", 18) == 0 ||
+		       memcmp(t, "vendor_usb_prop:s0", 18) == 0;
+	case 19:
+		return memcmp(t, "system_adbd_prop:s0", 19) == 0 ||
+		       memcmp(t, "vold_status_prop:s0", 19) == 0 ||
+		       memcmp(t, "usb_control_prop:s0", 19) == 0 ||
+		       memcmp(t, "ffs_control_prop:s0", 19) == 0;
+	case 20:
+		if (memcmp(t, "build_vendor_prop:s0", 20) == 0) {
+			*supports_rkp = true;
+			return true;
+		}
+		return false;
+	case 22:
+		return memcmp(t, "init_svc_debug_prop:s0", 22) == 0;
+	case 25:
+		if (memcmp(t, "build_attestation_prop:s0", 25) == 0) {
+			*supports_rkp = true;
+			return true;
+		}
+		return false;
+	case 27:
+		return memcmp(t, "init_service_status_prop:s0", 27) == 0;
+	default:
+		return false;
+	}
+#endif
 }
 
 static struct file *yasvara_open_shadow_backing(const struct path *user_path,
