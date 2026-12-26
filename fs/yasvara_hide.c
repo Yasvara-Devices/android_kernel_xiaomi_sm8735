@@ -10,6 +10,7 @@
  */
 
 #include <linux/backing-file.h>
+#include <linux/bitmap.h>
 #include <linux/crc32.h>
 #include <linux/cred.h>
 #include <linux/dcache.h>
@@ -32,6 +33,13 @@
 DEFINE_STATIC_KEY_FALSE(yasvara_hide_mounts_key);
 DEFINE_STATIC_KEY_FALSE(yasvara_hide_maps_key);
 DEFINE_STATIC_KEY_FALSE(yasvara_shadow_props_key);
+static DEFINE_STATIC_KEY_FALSE(yasvara_hide_cacerts_key);
+static DEFINE_STATIC_KEY_FALSE(yasvara_hide_strongbox_vintf_key);
+
+#define YASVARA_APP_UID_BASE	10000U
+#define YASVARA_APP_UID_SPAN	10000U
+static DECLARE_BITMAP(yasvara_cacerts_uids, YASVARA_APP_UID_SPAN);
+static DECLARE_BITMAP(yasvara_cacerts_tmp, YASVARA_APP_UID_SPAN);
 
 struct inode *yasvara_prop_dir_inode;
 static struct path yasvara_prop_dir_path;
@@ -46,6 +54,7 @@ static unsigned int akar_bits;
 static bool kait_on;
 static bool overlay_latched;
 static bool props_on;
+static bool strongbox_vintf_hidden;
 
 static void yasvara_hide_set(struct static_key_false *key, bool on)
 {
@@ -180,15 +189,113 @@ static ssize_t props_store(struct kobject *k, struct kobj_attribute *a,
 	return len;
 }
 
-/* 0600: init hands them to their writers (root:root akar/props, system:system kait). */
+static bool yasvara_current_hides_cacerts(void)
+{
+	u32 app_id;
+
+	if (!static_branch_unlikely(&yasvara_hide_cacerts_key))
+		return false;
+	app_id = from_kuid(&init_user_ns, current_uid()) % 100000U;
+	if (app_id < YASVARA_APP_UID_BASE ||
+	    app_id >= YASVARA_APP_UID_BASE + YASVARA_APP_UID_SPAN)
+		return false;
+	return test_bit(app_id - YASVARA_APP_UID_BASE, yasvara_cacerts_uids);
+}
+
+static ssize_t cacerts_uids_show(struct kobject *k, struct kobj_attribute *a, char *buf)
+{
+	unsigned long bit;
+	int off = 0;
+
+	mutex_lock(&yasvara_hide_lock);
+	for_each_set_bit(bit, yasvara_cacerts_uids, YASVARA_APP_UID_SPAN) {
+		if (off >= PAGE_SIZE - 16)
+			break;
+		off += sysfs_emit_at(buf, off, off ? " %lu" : "%lu",
+				     bit + YASVARA_APP_UID_BASE);
+	}
+	mutex_unlock(&yasvara_hide_lock);
+	if (off < PAGE_SIZE - 1)
+		off += sysfs_emit_at(buf, off, "\n");
+	return off;
+}
+
+static ssize_t cacerts_uids_store(struct kobject *k, struct kobj_attribute *a,
+				  const char *buf, size_t len)
+{
+	const char *p = buf;
+	const char *end = buf + len;
+	bool any = false;
+
+	mutex_lock(&yasvara_hide_lock);
+	bitmap_zero(yasvara_cacerts_tmp, YASVARA_APP_UID_SPAN);
+	while (p < end) {
+		u32 val = 0;
+		bool has_digit = false;
+
+		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ','))
+			p++;
+		while (p < end && *p >= '0' && *p <= '9') {
+			has_digit = true;
+			if (val < 100000U)
+				val = val * 10U + (u32)(*p - '0');
+			p++;
+		}
+		if (!has_digit) {
+			if (p < end) {
+				mutex_unlock(&yasvara_hide_lock);
+				return -EINVAL;
+			}
+			break;
+		}
+		if (val >= YASVARA_APP_UID_BASE &&
+		    val < YASVARA_APP_UID_BASE + YASVARA_APP_UID_SPAN) {
+			__set_bit(val - YASVARA_APP_UID_BASE, yasvara_cacerts_tmp);
+			any = true;
+		}
+	}
+
+	bitmap_copy(yasvara_cacerts_uids, yasvara_cacerts_tmp, YASVARA_APP_UID_SPAN);
+	yasvara_hide_set(&yasvara_hide_cacerts_key, any);
+	mutex_unlock(&yasvara_hide_lock);
+	return len;
+}
+
+static ssize_t hide_strongbox_vintf_show(struct kobject *k, struct kobj_attribute *a, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", READ_ONCE(strongbox_vintf_hidden));
+}
+
+static ssize_t hide_strongbox_vintf_store(struct kobject *k, struct kobj_attribute *a,
+					  const char *buf, size_t len)
+{
+	bool v;
+	int err = kstrtobool(buf, &v);
+
+	if (err)
+		return err;
+	mutex_lock(&yasvara_hide_lock);
+	WRITE_ONCE(strongbox_vintf_hidden, v);
+	yasvara_hide_set(&yasvara_hide_strongbox_vintf_key, v);
+	mutex_unlock(&yasvara_hide_lock);
+	return len;
+}
+
+/* 0600: init hands them to their writers (root:root akar/props, system:system kait/cacerts_uids/hide_strongbox_vintf). */
 static struct kobj_attribute akar_attr = __ATTR(akar, 0600, akar_show, akar_store);
 static struct kobj_attribute kait_attr = __ATTR(kait, 0600, kait_show, kait_store);
 static struct kobj_attribute props_attr = __ATTR(props, 0600, props_show, props_store);
+static struct kobj_attribute cacerts_uids_attr =
+	__ATTR(cacerts_uids, 0600, cacerts_uids_show, cacerts_uids_store);
+static struct kobj_attribute hide_strongbox_vintf_attr =
+	__ATTR(hide_strongbox_vintf, 0600, hide_strongbox_vintf_show, hide_strongbox_vintf_store);
 
 static struct attribute *yasvara_hide_attrs[] = {
 	&akar_attr.attr,
 	&kait_attr.attr,
 	&props_attr.attr,
+	&cacerts_uids_attr.attr,
+	&hide_strongbox_vintf_attr.attr,
 	NULL,
 };
 
@@ -220,8 +327,18 @@ bool yasvara_should_hide_path_slow(const struct path *path, int open_flag, bool 
 		return false;
 	if (kind == YASVARA_HIDE_PATH_KAIT_IDLE && yasvara_hide_maps_on())
 		return false;
+	if (kind == YASVARA_HIDE_PATH_USER_CACERT)
+		return yasvara_current_hides_cacerts();
+	if (kind == YASVARA_HIDE_PATH_STRONGBOX_VINTF)
+		return static_branch_unlikely(&yasvara_hide_strongbox_vintf_key);
 	if (kind == YASVARA_HIDE_PATH_ADB)
 		return true;
+	if (kind == YASVARA_HIDE_PATH_XBIN) {
+		if (path->mnt && path->mnt->mnt_sb &&
+		    path->mnt->mnt_sb->s_magic == TMPFS_MAGIC)
+			return false;
+		return true;
+	}
 	if (is_open) {
 		/* Write/create/truncate opens fall through to the real file and real error. */
 		if (open_flag & (O_WRONLY | O_RDWR | O_CREAT | O_TMPFILE | O_TRUNC | O_EXCL))
@@ -234,11 +351,18 @@ u8 yasvara_classify_hide_dir_slow(const struct path *path)
 {
 	char buf[256];
 	char *resolved;
+	u8 kind;
 
 	resolved = d_path(path, buf, sizeof(buf));
 	if (IS_ERR(resolved))
 		return YASVARA_DIR_NONE;
-	return yasvara_classify_hide_dir_path(resolved);
+	kind = yasvara_classify_hide_dir_path(resolved);
+	if (kind == YASVARA_DIR_USER_CACERTS && !yasvara_current_hides_cacerts())
+		return YASVARA_DIR_NONE;
+	if (kind == YASVARA_DIR_ODM_VINTF_MANIFEST &&
+	    !static_branch_unlikely(&yasvara_hide_strongbox_vintf_key))
+		return YASVARA_DIR_NONE;
+	return kind;
 }
 
 #ifdef CONFIG_SECURITY_SELINUX
@@ -387,7 +511,13 @@ static const struct file_operations yasvara_shadow_prop_fops = {
 	.release	= yasvara_shadow_prop_release,
 };
 
-static bool yasvara_current_is_rkp_mfg_exempt(void)
+/*
+ * Opt-in RKP attestation verifier targets that align ro.product.manufacturer
+ * with the installed RKP keybox ProvisioningInfo.manufacturer. Regular and
+ * banking apps always use the stock base shadow prop area so manufacturer stays
+ * consistent with brand/model/fingerprint.
+ */
+static bool yasvara_current_is_rkp_mfg_target(void)
 {
 	char cmd[128];
 	int n;
@@ -401,28 +531,14 @@ static bool yasvara_current_is_rkp_mfg_exempt(void)
 	if (colon)
 		*colon = '\0';
 
-	if (!strcmp(cmd, "com.google.android.gms") ||
-	    !strncmp(cmd, "com.google.android.gms.", 23) ||
-	    !strcmp(cmd, "com.google.android.gsf") ||
-	    !strncmp(cmd, "com.google.process.g", 20) ||
-	    !strcmp(cmd, "com.android.vending") ||
-	    !strncmp(cmd, "com.android.vending.", 20) ||
-	    !strncmp(cmd, "com.android.camera", 18) ||
-	    !strncmp(cmd, "com.google.android.GoogleCamera", 31) ||
-	    !strncmp(cmd, "com.google.android.cameralite", 29) ||
-	    !strncmp(cmd, "com.google.android.apps.cameralite", 34) ||
-	    !strcmp(cmd, "com.android.rkpdapp") ||
-	    !strcmp(cmd, "org.yasvara.laras") ||
-	    !strcmp(cmd, "com.google.android.apps.photos") ||
-	    !strcmp(cmd, "com.snapchat.android"))
-		return true;
-	return false;
+	return !strcmp(cmd, "io.github.vvb2060.keyattestation");
 }
 
 #define YASVARA_SHADOW_PROP_LEN_MASK \
-	((1ULL << 12) | (1ULL << 13) | (1ULL << 14) | (1ULL << 16) | \
-	 (1ULL << 17) | (1ULL << 18) | (1ULL << 19) | (1ULL << 20) | \
-	 (1ULL << 22) | (1ULL << 25) | (1ULL << 27))
+	((1ULL << 12) | (1ULL << 13) | (1ULL << 14) | (1ULL << 15) | \
+	 (1ULL << 16) | (1ULL << 17) | (1ULL << 18) | (1ULL << 19) | \
+	 (1ULL << 20) | (1ULL << 22) | (1ULL << 23) | (1ULL << 25) | \
+	 (1ULL << 27))
 
 static bool yasvara_prop_area_is_shadowed(const char *name, bool *supports_rkp)
 {
@@ -455,6 +571,16 @@ static bool yasvara_prop_area_is_shadowed(const char *name, bool *supports_rkp)
 			return true;
 		}
 		return false;
+	case 0x8021dcf0U:
+		if (tlen == 23 && memcmp(t, "build_bootimage_prop:s0", 23) == 0) {
+			*supports_rkp = true;
+			return true;
+		}
+		return false;
+	case 0x84d8cd7cU:
+		return tlen == 15 && memcmp(t, "default_prop:s0", 15) == 0;
+	case 0xb97d9d8cU:
+		return tlen == 22 && memcmp(t, "vendor_default_prop:s0", 22) == 0;
 	case 0xd1f909a2U:
 		if (tlen == 20 && memcmp(t, "build_vendor_prop:s0", 20) == 0) {
 			*supports_rkp = true;
@@ -512,6 +638,8 @@ static bool yasvara_prop_area_is_shadowed(const char *name, bool *supports_rkp)
 		return memcmp(t, "shell_prop:s0", 13) == 0;
 	case 14:
 		return memcmp(t, "system_prop:s0", 14) == 0;
+	case 15:
+		return memcmp(t, "default_prop:s0", 15) == 0;
 	case 16:
 		return memcmp(t, "boottime_prop:s0", 16) == 0;
 	case 17:
@@ -535,7 +663,14 @@ static bool yasvara_prop_area_is_shadowed(const char *name, bool *supports_rkp)
 		}
 		return false;
 	case 22:
-		return memcmp(t, "init_svc_debug_prop:s0", 22) == 0;
+		return memcmp(t, "init_svc_debug_prop:s0", 22) == 0 ||
+		       memcmp(t, "vendor_default_prop:s0", 22) == 0;
+	case 23:
+		if (memcmp(t, "build_bootimage_prop:s0", 23) == 0) {
+			*supports_rkp = true;
+			return true;
+		}
+		return false;
 	case 25:
 		if (memcmp(t, "build_attestation_prop:s0", 25) == 0) {
 			*supports_rkp = true;
@@ -600,7 +735,7 @@ void yasvara_attach_shadow_prop_slow(struct file *file)
 		return;
 	}
 
-	if (supports_rkp && !yasvara_current_is_rkp_mfg_exempt()) {
+	if (supports_rkp && yasvara_current_is_rkp_mfg_target()) {
 		if (snprintf(path_buf, sizeof(path_buf), "%s/%s.rkp",
 			     YASVARA_SHADOW_PROP_DIR, name.name.name) < (int)sizeof(path_buf))
 			backing = yasvara_open_shadow_backing(&file->f_path, path_buf);
