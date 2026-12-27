@@ -2213,4 +2213,11 @@ config GPIO_VIRTUSER
 
 endmenu
 
+
+config MI_T1_CHIP
+	tristate "Xiaomi T1 GPIO chip support"
+	depends on GPIOLIB
+	help
+	  Support for Xiaomi T1 GPIO driver.
+
 endif

@@ -152,6 +152,14 @@ config INPUT_EVDEV
 	  To compile this driver as a module, choose M here: the
 	  module will be called evdev.
 
+
+config YASVARA_BOOTKEY
+	bool "Yasvara early-boot Safe Mode key latch"
+	depends on INPUT && PROC_FS
+	default y
+	help
+	  Captures early-boot hardware shortcuts before userspace starts.
+
 config INPUT_KUNIT_TEST
 	tristate "KUnit tests for Input" if !KUNIT_ALL_TESTS
 	depends on INPUT && KUNIT
@@ -199,6 +207,8 @@ source "drivers/input/serio/Kconfig"
 source "drivers/input/gameport/Kconfig"
 
 endmenu
+
+source "drivers/input/fingerprint/Kconfig"
 
 endmenu
 

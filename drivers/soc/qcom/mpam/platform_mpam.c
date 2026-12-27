@@ -264,6 +264,8 @@ static int platform_mpam_probe(struct platform_device *pdev)
 	struct device_node *np = pdev->dev.of_node;
 
 	ret = qcom_mpam_get_version(&mpam_version);
+	if (ret == -EPERM)
+		return -EPROBE_DEFER;
 	if (ret || mpam_version.version < 0x10000) {
 		dev_err(&pdev->dev, "Platform MPAM is not available\n");
 		return -ENODEV;

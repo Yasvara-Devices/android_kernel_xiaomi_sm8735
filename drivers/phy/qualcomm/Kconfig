@@ -437,3 +437,10 @@ config PHY_QCOM_UFS_V4_GLYMUR
 	  normal operation.
 	  Select this option if the target platform uses the Glymur
 	  UFS PHY. To build this driver as a module, choose M here.
+
+config PHY_QCOM_UFS_V4_NIOBE
+	tristate "Qualcomm UFS QMP v4 Niobe PHY driver"
+	depends on PHY_QCOM_UFS
+	help
+	  Support for UFS QMP v4 Niobe PHY on Qualcomm SM8735 (Tuna) platforms.
+

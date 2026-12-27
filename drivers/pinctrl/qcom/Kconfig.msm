@@ -787,3 +787,11 @@ config PINCTRL_SERAPH
 	  Say Y here to compile statically, or M here to compile it as a
 	  module. If unsure, say N.
 
+
+config PINCTRL_TUNA
+	tristate "Qualcomm Technologies, Inc. Tuna pin controller driver"
+	depends on PINCTRL_MSM
+	help
+	  This is the pinctrl, pinmux, pinconf and gpiolib driver for the
+	  Qualcomm Technologies Inc. TLMM block found on the Tuna platform.
+

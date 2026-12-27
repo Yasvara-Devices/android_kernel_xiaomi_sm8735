@@ -46,3 +46,6 @@ obj-$(CONFIG_PHY_QCOM_UFS_QRBTC_SDM845) += phy-qcom-ufs-qrbtc-sdm845.o
 obj-$(CONFIG_PHY_QCOM_UFS_V4_WAIPIO) += phy-qcom-ufs-qmp-v4-waipio.o
 obj-$(CONFIG_PHY_QCOM_UFS_V4_DIWALI) += phy-qcom-ufs-qmp-v4-diwali.o
 obj-$(CONFIG_PHY_QCOM_UFS_V4_CROW) += phy-qcom-ufs-qmp-v4-crow.o
+
+obj-$(CONFIG_PHY_QCOM_UFS_V4_NIOBE) += phy-qcom-ufs-qmp-v4-niobe.o
+

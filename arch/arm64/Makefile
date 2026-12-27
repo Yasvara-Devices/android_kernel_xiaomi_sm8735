@@ -55,6 +55,7 @@ KBUILD_RUSTFLAGS += --target=aarch64-unknown-none -Ctarget-feature="-neon"
 endif
 
 KBUILD_CFLAGS	+= $(call cc-option,-mabi=lp64)
+KBUILD_CFLAGS	+= $(call cc-option,-mtune=cortex-a720)
 KBUILD_AFLAGS	+= $(call cc-option,-mabi=lp64)
 
 # Avoid generating .eh_frame* sections.
@@ -250,3 +251,5 @@ ifndef KBUILD_MIXED_TREE
 ifeq ($(CONFIG_ARM64_USE_LSE_ATOMICS),y)
   ifneq ($(CONFIG_ARM64_LSE_ATOMICS),y)
 	@echo "warning: LSE atomics not supported by binutils" >&2
+
+core-y += arch/arm64/gunyah/

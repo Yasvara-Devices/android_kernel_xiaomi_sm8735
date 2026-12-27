@@ -110,3 +110,6 @@ obj-$(CONFIG_PINCTRL_MONACO_AUTO) += pinctrl-monaco_auto.o
 obj-$(CONFIG_PINCTRL_SA8797P) += pinctrl-sa8797p.o
 obj-$(CONFIG_PINCTRL_PIKACHU) += pinctrl-pikachu.o
 obj-$(CONFIG_PINCTRL_SERAPH) += pinctrl-seraph.o
+
+obj-$(CONFIG_PINCTRL_TUNA) += pinctrl-tuna.o
+

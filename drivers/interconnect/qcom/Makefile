@@ -140,3 +140,7 @@ obj-$(CONFIG_INTERCONNECT_QCOM_PIKACHU) += qnoc-pikachu.o
 qnoc-pikachu-objs += pikachu.o
 obj-$(CONFIG_INTERCONNECT_QCOM_DIWALI) += qnoc-diwali.o
 qnoc-diwali-objs := diwali.o
+
+obj-$(CONFIG_INTERCONNECT_QCOM_TUNA) += qnoc-tuna.o
+qnoc-tuna-objs += tuna.o
+
