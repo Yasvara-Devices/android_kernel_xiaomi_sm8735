@@ -174,7 +174,10 @@ modpost-args += -i $(objtree)/Module.symvers
 modpost-deps += $(objtree)/Module.symvers
 endif
 
-modpost-args += -e $(addprefix -i , $(KBUILD_EXTRA_SYMBOLS))
+# ANDROID: Resolve relative KBUILD_EXTRA_SYMBOLS against $(objtree) for
+# AOSP/6.12 external module Makefiles passing M=../.../Module.symvers.
+modpost-extra-symvers := $(foreach f,$(KBUILD_EXTRA_SYMBOLS),$(if $(filter /%,$(f)),$(f),$(if $(wildcard $(f)),$(f),$(objtree)/$(f))))
+modpost-args += -e $(addprefix -i , $(modpost-extra-symvers))
 
 endif # ($(KBUILD_EXTMOD),)
 

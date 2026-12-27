@@ -5,6 +5,7 @@
 #include <linux/file.h>
 #include <linux/swap.h>
 #include <linux/mempolicy.h>
+#include <linux/android_vendor.h>
 #include <linux/pagemap.h>
 #include <linux/percpu_counter.h>
 #include <linux/xattr.h>
@@ -62,6 +63,7 @@ struct shmem_inode_info {
 	struct obj_cgroup	*shrinklist_objcg;
 	int			shrinklist_nid;
 #endif
+	ANDROID_VENDOR_DATA(1);
 };
 
 #define SHMEM_FL_USER_VISIBLE		(FS_FL_USER_VISIBLE | FS_CASEFOLD_FL)

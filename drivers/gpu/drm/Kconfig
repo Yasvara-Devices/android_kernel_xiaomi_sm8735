@@ -175,7 +175,7 @@ config DRM_DEBUG_MODESET_LOCK
 	  If in doubt, say "N".
 
 config DRM_CLIENT
-	bool
+	bool "Enable DRM in-kernel client support"
 	depends on DRM
 	help
 	  Enables support for DRM clients. DRM drivers that need

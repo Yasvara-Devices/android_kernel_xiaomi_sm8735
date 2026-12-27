@@ -201,11 +201,10 @@ ifdef KBUILD_EXTMOD
     else
         objtree := $(abs_srctree)
     endif
-    # If Make is invoked from the kernel directory (either kernel
-    # source directory or kernel build directory), external modules
-    # are built in $(KBUILD_EXTMOD) for backward compatibility,
-    # otherwise, built in the current directory.
-    output := $(or $(KBUILD_EXTMOD_OUTPUT),$(if $(filter $(CURDIR),$(objtree) $(abs_srctree)),$(KBUILD_EXTMOD)))
+    # ANDROID: When O= is specified with a relative M= and no explicit MO=,
+    # build external modules out-of-tree under $(objtree)/$(KBUILD_EXTMOD)
+    # matching 6.12/AOSP kernel.mk layout and keeping module source trees clean.
+    output := $(or $(KBUILD_EXTMOD_OUTPUT),$(if $(and $(KBUILD_OUTPUT),$(filter-out /%,$(KBUILD_EXTMOD))),$(objtree)/$(KBUILD_EXTMOD)),$(if $(filter $(CURDIR),$(objtree) $(abs_srctree)),$(KBUILD_EXTMOD)))
     # KBUILD_EXTMOD might be a relative path. Remember its absolute path before
     # Make changes the working directory.
     srcroot := $(realpath $(KBUILD_EXTMOD))
@@ -801,6 +800,7 @@ ifeq ($(KBUILD_EXTMOD),)
 __all: all
 else
 __all: modules
+all: modules
 endif
 
 targets :=
@@ -853,12 +853,14 @@ drivers-y	:=
 libs-y		:= lib/
 endif # KBUILD_EXTMOD
 
+ifeq ($(KBUILD_EXTMOD),)
 ifndef KBUILD_MIXED_TREE
 # The all: target is the default when no target is given on the
 # command line.
 # This allow a user to issue only 'make' to build a kernel including modules
 # Defaults to vmlinux, but the arch makefile usually adds further targets
 all: vmlinux
+endif
 endif
 
 # The arch Makefiles can override CC_FLAGS_FTRACE. We may also append it later.

@@ -170,7 +170,9 @@ else
 KBUILD_IMAGE	:= $(boot)/vmlinuz.efi
 endif
 
+ifeq ($(KBUILD_EXTMOD),)
 all:	$(notdir $(KBUILD_IMAGE))
+endif
 
 image.fit: dtbs
 
