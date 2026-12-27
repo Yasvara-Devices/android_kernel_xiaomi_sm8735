@@ -1299,7 +1299,7 @@ static int geni_i2c_gsi_request_channel(struct geni_i2c_dev *gi2c)
 	int ret = 0;
 
 	if (!gi2c->tx_c) {
-		gi2c->tx_c = dma_request_slave_channel(gi2c->dev, "tx");
+		gi2c->tx_c = ({ struct dma_chan *__dc = dma_request_chan(gi2c->dev, "tx"); IS_ERR(__dc) ? NULL : __dc; });
 		if (!gi2c->tx_c) {
 			I2C_LOG_ERR(gi2c->ipcl, true, gi2c->dev,
 				    "tx dma req slv chan ret :%d\n", ret);
@@ -1308,7 +1308,7 @@ static int geni_i2c_gsi_request_channel(struct geni_i2c_dev *gi2c)
 	}
 
 	if (!gi2c->rx_c) {
-		gi2c->rx_c = dma_request_slave_channel(gi2c->dev, "rx");
+		gi2c->rx_c = ({ struct dma_chan *__dc = dma_request_chan(gi2c->dev, "rx"); IS_ERR(__dc) ? NULL : __dc; });
 		if (!gi2c->rx_c) {
 			I2C_LOG_ERR(gi2c->ipcl, true, gi2c->dev,
 				    "rx dma req slv chan ret :%d\n", ret);
@@ -3240,7 +3240,7 @@ static int geni_i2c_resources_init(struct platform_device *pdev, struct geni_i2c
 			dev_err(&pdev->dev, "Err getting core-clk %d\n", ret);
 			return ret;
 		}
-		ret = geni_icc_get(&gi2c->i2c_rsc, NULL);
+		ret = geni_icc_get(&gi2c->i2c_rsc);
 		if (ret) {
 			dev_err(&pdev->dev, "%s: Error - geni_icc_get ret:%d\n",
 				__func__, ret);

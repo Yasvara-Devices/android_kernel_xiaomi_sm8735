@@ -401,7 +401,7 @@ static int msm_config_reg(struct msm_pinctrl *pctrl,
 		*bit = g->drv_bit;
 		*mask = 7;
 		break;
-	case PIN_CONFIG_OUTPUT:
+	case PIN_CONFIG_LEVEL:
 	case PIN_CONFIG_INPUT_ENABLE:
 	case PIN_CONFIG_OUTPUT_ENABLE:
 		*bit = g->oe_bit;
@@ -500,7 +500,7 @@ static int msm_config_group_get(struct pinctrl_dev *pctldev,
 	case PIN_CONFIG_DRIVE_STRENGTH:
 		arg = msm_regval_to_drive(arg);
 		break;
-	case PIN_CONFIG_OUTPUT:
+	case PIN_CONFIG_LEVEL:
 		/* Pin is not output */
 		if (!arg)
 			return -EINVAL;
@@ -597,7 +597,7 @@ static int msm_config_group_set(struct pinctrl_dev *pctldev,
 			else
 				arg = (arg / 2) - 1;
 			break;
-		case PIN_CONFIG_OUTPUT:
+		case PIN_CONFIG_LEVEL:
 			/* set output value */
 			raw_spin_lock_irqsave(&pctrl->lock, flags);
 			val = msm_readl_io(pctrl, g);
@@ -774,7 +774,7 @@ static int msm_gpio_get(struct gpio_chip *chip, unsigned offset)
 	return !!(val & BIT(g->in_bit));
 }
 
-static void msm_gpio_set(struct gpio_chip *chip, unsigned offset, int value)
+static int msm_gpio_set(struct gpio_chip *chip, unsigned offset, int value)
 {
 	const struct msm_pingroup *g;
 	struct msm_pinctrl *pctrl = gpiochip_get_data(chip);
@@ -793,6 +793,7 @@ static void msm_gpio_set(struct gpio_chip *chip, unsigned offset, int value)
 	msm_writel_io(val, pctrl, g);
 
 	raw_spin_unlock_irqrestore(&pctrl->lock, flags);
+	return 0;
 }
 
 static void msm_gpio_pin_status_get(struct msm_pinctrl *pctrl, const struct msm_pingroup *g,
@@ -1919,7 +1920,7 @@ static struct notifier_block pinctrl_notif_block = {
 	.notifier_call = pinctrl_hibernation_notifier,
 };
 
-static int msm_pinctrl_hibernation_suspend(void)
+static int msm_pinctrl_hibernation_suspend(void *data)
 {
 	const struct msm_pingroup *pgroup;
 	struct msm_pinctrl *pctrl = msm_pinctrl_data;
@@ -1995,7 +1996,7 @@ static int msm_pinctrl_hibernation_suspend(void)
 	return 0;
 }
 
-static void msm_pinctrl_hibernation_resume(void)
+static void msm_pinctrl_hibernation_resume(void *data)
 {
 	u32 i, j;
 	const struct msm_pingroup *pgroup;
@@ -2056,9 +2057,13 @@ static void msm_pinctrl_hibernation_resume(void)
 	pctrl->msm_tile_regs = NULL;
 }
 
-static struct syscore_ops msm_pinctrl_pm_ops = {
+static const struct syscore_ops msm_pinctrl_pm_ops = {
 	.suspend = msm_pinctrl_hibernation_suspend,
 	.resume = msm_pinctrl_hibernation_resume,
+};
+
+static struct syscore msm_pinctrl_syscore = {
+	.ops = &msm_pinctrl_pm_ops,
 };
 #endif
 
@@ -2360,7 +2365,7 @@ int msm_pinctrl_probe(struct platform_device *pdev,
 	platform_set_drvdata(pdev, pctrl);
 
 #ifdef CONFIG_HIBERNATION
-	register_syscore_ops(&msm_pinctrl_pm_ops);
+	register_syscore(&msm_pinctrl_syscore);
 	ret = register_pm_notifier(&pinctrl_notif_block);
 	if (ret)
 		return ret;

@@ -376,7 +376,7 @@ static int pdc_suspend_notifier(struct notifier_block *nb,
 	return NOTIFY_OK;
 }
 
-static void pdc_resume(void)
+static void pdc_resume(void *data)
 {
 	int i;
 	u32 config;
@@ -413,19 +413,23 @@ static struct notifier_block pdc_notifier_block = {
 	.notifier_call = pdc_suspend_notifier,
 };
 
-static struct syscore_ops pdc_syscore_ops = {
+static const struct syscore_ops pdc_syscore_ops = {
 	.resume = pdc_resume,
+};
+
+static struct syscore pdc_syscore = {
+	.ops = &pdc_syscore_ops,
 };
 
 static int pdc_init_save_restore_config(void)
 {
 	u32 ret;
 
-	register_syscore_ops(&pdc_syscore_ops);
+	register_syscore(&pdc_syscore);
 
 	ret = register_pm_notifier(&pdc_notifier_block);
 	if (ret)
-		unregister_syscore_ops(&pdc_syscore_ops);
+		unregister_syscore(&pdc_syscore);
 
 	return ret;
 }
@@ -536,8 +540,9 @@ static int pdc_setup_pin_mapping(struct device_node *np)
 
 #define QCOM_PDC_SIZE 0x10000
 
-static int qcom_pdc_init(struct device_node *node, struct device_node *parent)
+static int qcom_pdc_init(struct platform_device *pdev, struct device_node *parent)
 {
+	struct device_node *node = pdev->dev.of_node;
 	struct irq_domain *parent_domain;
 	resource_size_t res_size;
 	struct resource res;

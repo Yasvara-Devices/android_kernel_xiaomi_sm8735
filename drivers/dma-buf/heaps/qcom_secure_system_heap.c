@@ -319,6 +319,9 @@ static struct dma_buf *system_heap_allocate(struct dma_heap *heap,
 		max_order = compound_order(page);
 		total_pages++;
 
+#ifndef KVM_FFA_MAX_NR_CONSTITUENTS
+#define KVM_FFA_MAX_NR_CONSTITUENTS	4096
+#endif
 		if (is_protected_kvm_enabled()) {
 			nents = total_pages + (size_remaining >> PAGE_SHIFT);
 			if (nents > KVM_FFA_MAX_NR_CONSTITUENTS)
@@ -459,7 +462,6 @@ int qcom_secure_system_heap_restore(void)
 
 static const struct dma_heap_ops system_heap_ops = {
 	.allocate = system_heap_allocate,
-	.get_pool_size = get_pool_size_bytes,
 };
 
 void qcom_secure_system_heap_create(const char *name, const char *secure_system_alias, int vmid)

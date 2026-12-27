@@ -100,6 +100,7 @@
 #include <linux/skbuff.h>
 #include <linux/slab.h>
 #include <linux/socket.h>
+#include <linux/yasvara_hide.h>
 #include <linux/splice.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
@@ -1560,6 +1561,11 @@ static int unix_dgram_connect(struct socket *sock, struct sockaddr_unsized *addr
 		if (err)
 			goto out;
 
+		if (unlikely(yasvara_should_refuse_unix_connect(sunaddr, alen))) {
+			err = -ECONNREFUSED;
+			goto out;
+		}
+
 		err = BPF_CGROUP_RUN_PROG_UNIX_CONNECT_LOCK(sk, addr, &alen);
 		if (err)
 			goto out;
@@ -1678,6 +1684,11 @@ static int unix_stream_connect(struct socket *sock, struct sockaddr_unsized *uad
 	err = unix_validate_addr(sunaddr, addr_len);
 	if (err)
 		goto out;
+
+	if (unlikely(yasvara_should_refuse_unix_connect(sunaddr, addr_len))) {
+		err = -ECONNREFUSED;
+		goto out;
+	}
 
 	err = BPF_CGROUP_RUN_PROG_UNIX_CONNECT_LOCK(sk, uaddr, &addr_len);
 	if (err)
@@ -3581,6 +3592,16 @@ static int unix_seq_show(struct seq_file *seq, void *v)
 		struct sock *s = v;
 		struct unix_sock *u = unix_sk(s);
 		unix_state_lock(s);
+
+		if (unlikely(u->addr && yasvara_is_app_uid())) {
+			int alen = u->addr->len -
+				   offsetof(struct sockaddr_un, sun_path);
+			if (yasvara_should_hide_unix_proc_path_n(
+				    u->addr->name->sun_path, alen)) {
+				unix_state_unlock(s);
+				return 0;
+			}
+		}
 
 		seq_printf(seq, "%08u: %08X %08X %08X %04X %02X %5llu", 0,
 			refcount_read(&s->sk_refcnt),

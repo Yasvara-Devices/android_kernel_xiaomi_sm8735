@@ -41,8 +41,6 @@ obj-$(CONFIG_BCM2712_IOMMU) += bcm2712-iommu.o bcm2712-iommu-cache.o
 obj-$(CONFIG_IOMMU_DEBUG_PAGEALLOC) += iommu-debug-pagealloc.o
 
 # --- KP 5.0 soc-repo additions ---
-obj-y += arm/arm-smmu-v3/
-obj-y += arm/arm-smmu/
 obj-$(CONFIG_QTI_IOMMU_SUPPORT) += iommu-logger.o
 obj-$(CONFIG_QCOM_LAZY_MAPPING) += msm_dma_iommu_mapping.o
 obj-$(CONFIG_QCOM_IOMMU_DEBUG) += qcom_iommu_debug.o

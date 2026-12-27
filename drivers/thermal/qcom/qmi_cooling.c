@@ -246,7 +246,7 @@ static struct thermal_cooling_device_ops qmi_device_ops = {
 static int qmi_register_cooling_device(struct qmi_cooling_device *qmi_cdev)
 {
 	qmi_cdev->cdev = thermal_of_cooling_device_register(
-					qmi_cdev->np,
+					qmi_cdev->np, 0,
 					qmi_cdev->cdev_name,
 					qmi_cdev,
 					&qmi_device_ops);
@@ -416,7 +416,7 @@ static int thermal_qmi_new_server(struct qmi_handle *qmi,
 	struct sockaddr_qrtr sq = {AF_QIPCRTR, service->node, service->port};
 
 	mutex_lock(&tmd->mutex);
-	kernel_connect(qmi->sock, (struct sockaddr *)&sq, sizeof(sq), 0);
+	kernel_connect(qmi->sock, (struct sockaddr_unsized *)&sq, sizeof(sq), 0);
 	mutex_unlock(&tmd->mutex);
 	queue_work(system_highpri_wq, &tmd->svc_arrive_work);
 

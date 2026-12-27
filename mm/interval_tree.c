@@ -116,6 +116,7 @@ mapping_rmap_tree_iter_first(struct address_space *mapping,
 	return __mapping_rmap_tree_iter_first(&mapping->i_mmap,
 					      pgoff_start, pgoff_last);
 }
+EXPORT_SYMBOL_GPL(mapping_rmap_tree_iter_first);
 
 struct vm_area_struct *
 mapping_rmap_tree_iter_next(struct vm_area_struct *vma,
@@ -123,6 +124,7 @@ mapping_rmap_tree_iter_next(struct vm_area_struct *vma,
 {
 	return __mapping_rmap_tree_iter_next(vma, pgoff_start, pgoff_last);
 }
+EXPORT_SYMBOL_GPL(mapping_rmap_tree_iter_next);
 
 /* Anonymous interval tree (anon_vma->rb_root) */
 

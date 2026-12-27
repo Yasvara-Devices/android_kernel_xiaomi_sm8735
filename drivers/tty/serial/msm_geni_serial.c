@@ -58,16 +58,30 @@ static bool con_enabled = IS_ENABLED(CONFIG_SERIAL_MSM_GENI_CONSOLE_DEFAULT_ENAB
 #define SE_UART_IO3_VAL			(0x248)
 #define SE_UART_TX_TRANS_CFG		(0x25C)
 #define M_IRQ_ENABLE			(0x614)
+#ifndef M_CMD_ERR_STATUS
 #define M_CMD_ERR_STATUS		(0x624)
+#endif
+#ifndef M_FW_ERR_STATUS
 #define M_FW_ERR_STATUS			(0x628)
+#endif
 #define M_GP_LENGTH			(0x910)
 #define S_GP_LENGTH			(0x914)
+#ifndef SE_HW_PARAM_2
 #define SE_HW_PARAM_2			(0xE2C)
+#endif
+#ifndef SE_DMA_DEBUG_REG0
 #define SE_DMA_DEBUG_REG0		(0xE40)
+#endif
+#ifndef SE_DMA_IF_EN
 #define SE_DMA_IF_EN			(0x004)
+#endif
 #define SE_GENI_GENERAL_CFG		(0x10)
+#ifndef SE_DMA_TX_MAX_BURST
 #define SE_DMA_TX_MAX_BURST		(0xC5C)
+#endif
+#ifndef SE_DMA_RX_MAX_BURST
 #define SE_DMA_RX_MAX_BURST		(0xD5C)
+#endif
 
 /* SE_GENI_CFG_REG64 */
 #define UART_SINGLE_WIRE_EN			BIT(18)
@@ -2487,7 +2501,7 @@ static int msm_geni_allocate_chan(struct uart_port *uport)
 		     "%s: Start\n", __func__);
 	if (!msm_port->gsi->rx_c) {
 		msm_port->gsi->rx_c =
-				dma_request_slave_channel(uport->dev, "rx");
+				({ struct dma_chan *__dc = dma_request_chan(uport->dev, "rx"); IS_ERR(__dc) ? NULL : __dc; });
 
 		if (!msm_port->gsi->rx_c) {
 			dev_err(uport->dev, "%s:Failed to allocate RX slv ch\n",
@@ -2509,7 +2523,7 @@ static int msm_geni_allocate_chan(struct uart_port *uport)
 
 	if (!msm_port->gsi->tx_c) {
 		msm_port->gsi->tx_c =
-				dma_request_slave_channel(uport->dev, "tx");
+				({ struct dma_chan *__dc = dma_request_chan(uport->dev, "tx"); IS_ERR(__dc) ? NULL : __dc; });
 
 		if (!msm_port->gsi->tx_c) {
 			dev_err(uport->dev, "%s:Failed to allocate TX slv ch\n",
@@ -4726,7 +4740,7 @@ static void msm_geni_serial_shutdown(struct uart_port *uport)
 
 	/* Stop the console before stopping the current tx */
 	if (uart_console(uport)) {
-		console_stop(uport->cons);
+		console_suspend(uport->cons);
 		disable_irq(uport->irq);
 	} else {
 		if (!usage_count || !pm_runtime_active(uport->dev)) {

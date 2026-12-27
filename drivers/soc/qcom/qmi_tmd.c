@@ -18,6 +18,7 @@
 #include <linux/soc/qcom/qmi_tmd.h>
 #include <linux/thermal.h>
 
+#define QMI_SERVICE_ID_TMD 0x18
 #define QMI_TMD_SERVICE_VERS_V01 0x01
 
 #define QMI_TMD_SET_LEVEL_REQ 0x0021

@@ -13,9 +13,7 @@ static void android_vh_alter_mutex_list_add(void *unused, struct mutex *lock,
 {
 	struct walt_task_struct *wts_waiter =
 		(struct walt_task_struct *)android_task_vendor_data(current);
-	struct mutex_waiter *pos = NULL;
-	struct mutex_waiter *n = NULL;
-	struct list_head *head = list;
+	struct mutex_waiter *first, *pos;
 	struct walt_task_struct *wts;
 
 	if (unlikely(walt_disabled))
@@ -27,15 +25,24 @@ static void android_vh_alter_mutex_list_add(void *unused, struct mutex *lock,
 	if (!is_mvp(wts_waiter))
 		return;
 
-	list_for_each_entry_safe(pos, n, head, list) {
+	/* Linux 7.4 uses a headless circular list rooted at lock->first_waiter. */
+	first = lock->first_waiter;
+	if (!first)
+		return;
+
+	pos = first;
+	do {
 		wts = (struct walt_task_struct *)
 			android_task_vendor_data((struct task_struct *)(pos->task));
 		if (!is_mvp(wts)) {
-			list_add(&waiter->list, pos->list.prev);
+			list_add_tail(&waiter->list, &pos->list);
+			if (pos == first)
+				lock->first_waiter = waiter;
 			*already_on_list = true;
 			break;
 		}
-	}
+		pos = list_next_entry(pos, list);
+	} while (pos != first);
 }
 
 void walt_mvp_lock_ordering_init(void)

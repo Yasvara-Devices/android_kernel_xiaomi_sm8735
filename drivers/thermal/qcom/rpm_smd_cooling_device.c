@@ -167,7 +167,7 @@ static int rpm_smd_cdev_probe(struct platform_device *pdev)
 	rpm_smd_send_request_to_rpm(rpm_smd_dev, RPM_SMD_COLD);
 
 	rpm_smd_dev->cool_dev = thermal_of_cooling_device_register(
-					np, rpm_smd_dev->dev_name, rpm_smd_dev,
+					np, 0, rpm_smd_dev->dev_name, rpm_smd_dev,
 					&rpm_smd_device_ops);
 	if (IS_ERR(rpm_smd_dev->cool_dev)) {
 		ret = PTR_ERR(rpm_smd_dev->cool_dev);

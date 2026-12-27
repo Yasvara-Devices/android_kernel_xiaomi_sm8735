@@ -23,6 +23,7 @@
 #include <linux/minmax.h>
 #include <linux/overflow.h>
 #include <linux/buildid.h>
+#include <linux/yasvara_hide.h>
 
 #include <asm/elf.h>
 #include <asm/tlb.h>
@@ -265,6 +266,9 @@ static void *m_start(struct seq_file *m, loff_t *ppos)
 	 */
 	if (last_addr > 0)
 		*ppos = last_addr = priv->last_pos;
+	priv->yasvara_last_file = NULL;
+	priv->yasvara_last_hide = false;
+	priv->yasvara_hide_active = yasvara_hide_maps_on() && yasvara_is_app_uid();
 	vma_rcu_iter_init(&priv->rvmi, mm, &priv->iter, (unsigned long)last_addr);
 	hold_task_mempolicy(priv);
 	/*
@@ -441,9 +445,118 @@ static void show_vma_header_prefix(struct seq_file *m,
 	seq_putc(m, ' ');
 }
 
+static noinline bool yasvara_should_hide_vma_dpath(const struct path *path)
+{
+	char buf[512];
+	char *p;
+
+	p = d_path(path, buf, sizeof(buf));
+	if (IS_ERR(p))
+		return false;
+
+	return yasvara_is_forbidden_vma_str_n(p, (size_t)(buf + sizeof(buf) - p));
+}
+
+static noinline bool yasvara_should_hide_vma_file_slow(const struct path *path,
+						       struct dentry *dentry)
+{
+	struct dentry *cur;
+	u32 len;
+	int depth;
+	bool hide = false;
+	bool cacheable = false;
+
+	rcu_read_lock();
+	len = READ_ONCE(dentry->d_name.len);
+	if (len >= 6 &&
+	    yasvara_is_forbidden_vma_exact_len(READ_ONCE(dentry->d_name.name),
+					       len)) {
+		hide = true;
+		cacheable = !(dentry->d_op && dentry->d_op->d_dname) &&
+			    path->mnt->mnt_root == path->mnt->mnt_sb->s_root &&
+			    sb_rdonly(path->mnt->mnt_sb);
+		goto out_unlock;
+	}
+
+	/* Fallback to d_path only for synthetic dentries (e.g. memfd) or bind mounts. */
+	if ((dentry->d_op && dentry->d_op->d_dname &&
+	     (!IS_ROOT(dentry) || dentry != path->mnt->mnt_root)) ||
+	    path->mnt->mnt_root != path->mnt->mnt_sb->s_root) {
+		rcu_read_unlock();
+		return yasvara_should_hide_vma_dpath(path);
+	}
+
+	cacheable = sb_rdonly(path->mnt->mnt_sb);
+	cur = READ_ONCE(dentry->d_parent);
+	if (dentry == path->mnt->mnt_root || cur == dentry)
+		goto out_unlock;
+
+	/*
+	 * Read-only EROFS system/vendor/apex libraries (~70% of app VMAs) can only match
+	 * leaf or immediate directory names; cap parent traversal to 2 levels instead of 32.
+	 */
+	{
+		int max_depth = (path->mnt->mnt_sb->s_magic == EROFS_SUPER_MAGIC_V1) ? 2 : 32;
+
+		for (depth = 0; depth < max_depth && cur && cur != path->mnt->mnt_root; depth++) {
+			struct dentry *parent;
+
+			len = READ_ONCE(cur->d_name.len);
+			if (len >= 6 &&
+			    yasvara_is_forbidden_vma_exact_len(READ_ONCE(cur->d_name.name),
+							       len)) {
+				hide = true;
+				goto out_unlock;
+			}
+			parent = READ_ONCE(cur->d_parent);
+			if (parent == cur)
+				break;
+			cur = parent;
+		}
+	}
+	rcu_read_unlock();
+
+	if (depth == 32)
+		return yasvara_should_hide_vma_dpath(path);
+
+	if (cacheable) {
+		spin_lock(&dentry->d_lock);
+		dentry->d_flags |= DCACHE_YASVARA_VMA_CHECKED;
+		spin_unlock(&dentry->d_lock);
+	}
+	return false;
+
+out_unlock:
+	rcu_read_unlock();
+	if (cacheable) {
+		spin_lock(&dentry->d_lock);
+		dentry->d_flags |= DCACHE_YASVARA_VMA_CHECKED |
+				   (hide ? DCACHE_YASVARA_VMA_HIDDEN : 0);
+		spin_unlock(&dentry->d_lock);
+	}
+	return hide;
+}
+
+static __always_inline bool yasvara_should_hide_vma_file(struct file *file)
+{
+	const struct path *path = &file->f_path;
+	struct dentry *dentry = READ_ONCE(path->dentry);
+	unsigned int dflags;
+
+	if (unlikely(!dentry))
+		return false;
+
+	dflags = READ_ONCE(dentry->d_flags);
+	if (likely(dflags & DCACHE_YASVARA_VMA_CHECKED))
+		return !!(dflags & DCACHE_YASVARA_VMA_HIDDEN);
+
+	return yasvara_should_hide_vma_file_slow(path, dentry);
+}
+
 static void
 show_map_vma(struct seq_file *m, struct vm_area_struct *vma)
 {
+	struct proc_maps_private *priv = m->private;
 	const struct path *path;
 	const char *name_fmt, *name;
 	vm_flags_t flags = vma->vm_flags;
@@ -452,10 +565,27 @@ show_map_vma(struct seq_file *m, struct vm_area_struct *vma)
 	unsigned long start, end;
 	dev_t dev = 0;
 
+	if (vma->vm_file && priv->yasvara_hide_active) {
+		bool hide;
+
+		if (likely(vma->vm_file == priv->yasvara_last_file)) {
+			hide = priv->yasvara_last_hide;
+		} else {
+			hide = yasvara_should_hide_vma_file(vma->vm_file);
+			priv->yasvara_last_file = vma->vm_file;
+			priv->yasvara_last_hide = hide;
+		}
+		if (unlikely(hide))
+			return;
+	}
+
 	if (vma->vm_file) {
 		const struct inode *inode = file_user_inode(vma->vm_file);
+		const struct path *vma_path = file_user_path(vma->vm_file);
 
 		dev = inode->i_sb->s_dev;
+		if (vma_path && vma_path->mnt)
+			dev = yasvara_visible_dev_app(vma_path->mnt, dev);
 		ino = inode->i_ino;
 		pgoff = ((loff_t)vma->vm_pgoff) << PAGE_SHIFT;
 	}
@@ -1320,6 +1450,86 @@ static void smap_gather_stats(struct proc_maps_private *priv,
 	smap_gather_stats_range(priv, vma, mss, vma->vm_start);
 }
 
+static inline void yasvara_fold_exec_smap_mss(struct mem_size_stats *mss)
+{
+	unsigned long unused_swap_shared = 0;
+
+	yasvara_fold_exec_smap_fields(&mss->shared_clean,
+				      &mss->shared_dirty,
+				      &mss->private_clean,
+				      &mss->private_dirty,
+				      &mss->swap,
+				      &unused_swap_shared,
+				      &mss->pss_dirty,
+				      &mss->swap_pss);
+}
+
+static inline void yasvara_accum_smap_stats(struct mem_size_stats *dst,
+					    const struct mem_size_stats *src)
+{
+	dst->resident += src->resident;
+	dst->shared_clean += src->shared_clean;
+	dst->shared_dirty += src->shared_dirty;
+	dst->private_clean += src->private_clean;
+	dst->private_dirty += src->private_dirty;
+	dst->referenced += src->referenced;
+	dst->anonymous += src->anonymous;
+	dst->lazyfree += src->lazyfree;
+	dst->anonymous_thp += src->anonymous_thp;
+	dst->shmem_thp += src->shmem_thp;
+	dst->file_thp += src->file_thp;
+	dst->swap += src->swap;
+	dst->shared_hugetlb += src->shared_hugetlb;
+	dst->private_hugetlb += src->private_hugetlb;
+	dst->ksm += src->ksm;
+	dst->pss += src->pss;
+	dst->pss_anon += src->pss_anon;
+	dst->pss_file += src->pss_file;
+	dst->pss_shmem += src->pss_shmem;
+	dst->pss_dirty += src->pss_dirty;
+	dst->pss_locked += src->pss_locked;
+	dst->swap_pss += src->swap_pss;
+}
+
+static inline void yasvara_gather_smap_stats_filtered(struct proc_maps_private *priv,
+						      struct vm_area_struct *vma,
+						      struct mem_size_stats *mss,
+						      unsigned long start,
+						      bool is_app)
+{
+	struct mem_size_stats vma_mss;
+
+	if (!is_app || !(vma->vm_flags & VM_EXEC)) {
+		if (start)
+			smap_gather_stats_range(priv, vma, mss, start);
+		else
+			smap_gather_stats(priv, vma, mss);
+		return;
+	}
+
+	memset(&vma_mss, 0, sizeof(vma_mss));
+	if (start)
+		smap_gather_stats_range(priv, vma, &vma_mss, start);
+	else
+		smap_gather_stats(priv, vma, &vma_mss);
+	yasvara_fold_exec_smap_mss(&vma_mss);
+	yasvara_accum_smap_stats(mss, &vma_mss);
+}
+
+static inline void yasvara_rollup_vma(struct proc_maps_private *priv,
+				      struct vm_area_struct *vma,
+				      struct mem_size_stats *mss,
+				      unsigned long start,
+				      unsigned long *last_vma_end,
+				      bool hide_vma,
+				      bool fold_exec)
+{
+	*last_vma_end = vma->vm_end;
+	if (hide_vma && vma->vm_file && yasvara_should_hide_vma_file(vma->vm_file))
+		return;
+	yasvara_gather_smap_stats_filtered(priv, vma, mss, start, fold_exec);
+}
+
 #define SEQ_PUT_DEC(str, val) \
 		seq_put_decimal_ull_width(m, str, (val) >> 10, 8)
 
@@ -1369,8 +1579,16 @@ static int show_smap(struct seq_file *m, void *v)
 	struct proc_maps_private *priv = m->private;
 	struct vm_area_struct *vma = v;
 	struct mem_size_stats mss = {};
+	bool is_app = yasvara_is_app_uid();
+	bool hide_vma = is_app && yasvara_hide_maps_on();
+	bool fold_exec = is_app && yasvara_hide_maps_on();
+
+	if (hide_vma && vma->vm_file && yasvara_should_hide_vma_file(vma->vm_file))
+		return 0;
 
 	smap_gather_stats(priv, vma, &mss);
+	if (fold_exec && (vma->vm_flags & VM_EXEC))
+		yasvara_fold_exec_smap_mss(&mss);
 
 	show_map_vma(m, vma);
 
@@ -1425,6 +1643,10 @@ static int show_smaps_rollup(struct seq_file *m, void *v)
 	if (!IS_ERR(vma))
 		vma_start = vma->vm_start;
 
+	bool is_app = yasvara_is_app_uid();
+	bool hide_vma = is_app && yasvara_hide_maps_on();
+	bool fold_exec = is_app && yasvara_hide_maps_on();
+
 	while (vma) {
 		if (IS_ERR(vma)) {
 			ret = PTR_ERR(vma);
@@ -1438,12 +1660,13 @@ static int show_smaps_rollup(struct seq_file *m, void *v)
 			 * again. Gather stats for the remaining portion by
 			 * starting at last_vma_end.
 			 */
-			smap_gather_stats_range(priv, vma, &mss, last_vma_end);
+			yasvara_rollup_vma(priv, vma, &mss, last_vma_end,
+					   &last_vma_end, hide_vma, fold_exec);
 		} else {
 			/* Found next unreported VMA, start from its beginning */
-			smap_gather_stats(priv, vma, &mss);
+			yasvara_rollup_vma(priv, vma, &mss, 0,
+					   &last_vma_end, hide_vma, fold_exec);
 		}
-		last_vma_end = vma->vm_end;
 
 		/*
 		 * If the VMA lock is not taken, we hold the often contended

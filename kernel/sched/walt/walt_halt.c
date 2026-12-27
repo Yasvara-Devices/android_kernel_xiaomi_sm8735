@@ -119,7 +119,9 @@ static void migrate_tasks(struct rq *dead_rq, struct rq_flags *rf)
 		if (rq->nr_running == 1)
 			break;
 
-		next = pick_task(rq);
+		next = sched_pick_task(rq, rf);
+		if (!next)
+			break;
 
 		if (walt_is_idle_task(next))
 			break;
@@ -187,8 +189,6 @@ static void migrate_tasks(struct rq *dead_rq, struct rq_flags *rf)
 	rq->stop = stop;
 }
 
-void __balance_callbacks(struct rq *rq);
-
 static int drain_rq_cpu_stop(void *data)
 {
 	struct rq *rq = this_rq();
@@ -210,7 +210,7 @@ static int drain_rq_cpu_stop(void *data)
 	 * the default (0 or balance_push_callback);
 	 */
 	wrq->enqueue_counter = 0;
-	__balance_callbacks(rq);
+	__balance_callbacks(rq, NULL);
 	if (wrq->enqueue_counter)
 		WALT_BUG(WALT_BUG_WALT, NULL, "cpu: %d task was re-enqueued", cpu_of(rq));
 

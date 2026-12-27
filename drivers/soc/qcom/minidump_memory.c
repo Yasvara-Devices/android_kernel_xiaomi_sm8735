@@ -163,13 +163,11 @@ static void md_dump_meminfo(struct seq_buf *m)
 #endif
 	show_val_kb(m, "PageTables:     ",
 		    global_node_page_state(NR_PAGETABLE));
-	show_val_kb(m, "Bounce:         ",
-		    global_zone_page_state(NR_BOUNCE));
-	show_val_kb(m, "WritebackTmp:   ",
-		    global_node_page_state(NR_WRITEBACK_TEMP));
+	show_val_kb(m, "Bounce:         ", 0);
+	show_val_kb(m, "WritebackTmp:   ", 0);
 	seq_buf_printf(m, "VmallocTotal:   %8lu kB\n",
 		   (unsigned long)VMALLOC_TOTAL >> 10);
-	show_val_kb(m, "VmallocUsed: ", vmalloc_nr_pages());
+	show_val_kb(m, "VmallocUsed: ", global_node_page_state(NR_VMALLOC));
 	show_val_kb(m, "Percpu:         ", pcpu_nr_pages());
 
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
@@ -288,7 +286,7 @@ bool md_register_memory_dump(int size, char *name)
 	struct page *page;
 	int ret;
 
-	page  = cma_alloc(dma_contiguous_default_area, size >> PAGE_SHIFT,
+	page  = cma_alloc(dev_get_cma_area(NULL), size >> PAGE_SHIFT,
 			0, GFP_KERNEL);
 
 	if (!page) {
@@ -304,7 +302,7 @@ bool md_register_memory_dump(int size, char *name)
 	md_entry.size = size;
 	ret = msm_minidump_add_region(&md_entry);
 	if (ret < 0) {
-		cma_release(dma_contiguous_default_area, page, size >> PAGE_SHIFT);
+		cma_release(dev_get_cma_area(NULL), page, size >> PAGE_SHIFT);
 		pr_err("Failed to add %s entry in Minidump\n", name);
 		return false;
 	}
@@ -350,7 +348,7 @@ bool md_unregister_memory_dump(char *name)
 	if (msm_minidump_remove_region(&md_entry) < 0)
 		return false;
 
-	cma_release(dma_contiguous_default_area, page,
+	cma_release(dev_get_cma_area(NULL), page,
 			(md_entry.size) >> PAGE_SHIFT);
 	return true;
 }
@@ -392,27 +390,10 @@ static void update_dump_size(char *name, size_t size, char **addr, size_t *dump_
 	}
 }
 
-#ifdef CONFIG_PAGE_OWNER
-static unsigned long page_owner_filter = 0xF;
-static unsigned long page_owner_handles_size =  SZ_16K;
+static unsigned long page_owner_handles_size = SZ_16K;
 static int nr_page_owner_handles, nr_slab_owner_handles;
-static LIST_HEAD(accounted_call_site_list);
-static DEFINE_SPINLOCK(accounted_call_site_lock);
-struct accounted_call_site {
-	struct list_head list;
-	char name[50];
-};
 
-bool is_page_owner_enabled(void)
-{
-	if (md_debug_page_owner_inited &&
-		atomic_read(&md_debug_page_owner_inited->enabled))
-		return true;
-	return false;
-
-}
-
-static bool found_stack(depot_stack_handle_t handle,
+static bool __maybe_unused found_stack(depot_stack_handle_t handle,
 		 char *dump_addr, size_t dump_size,
 		 unsigned long handles_size, int *nr_handles)
 {
@@ -432,6 +413,24 @@ static bool found_stack(depot_stack_handle_t handle,
 		pr_err_ratelimited("Can't stores handles increase handles size\n");
 	}
 	return false;
+}
+
+#ifdef CONFIG_PAGE_OWNER
+static unsigned long page_owner_filter = 0xF;
+static LIST_HEAD(accounted_call_site_list);
+static DEFINE_SPINLOCK(accounted_call_site_lock);
+struct accounted_call_site {
+	struct list_head list;
+	char name[50];
+};
+
+bool is_page_owner_enabled(void)
+{
+	if (md_debug_page_owner_inited &&
+		atomic_read(&md_debug_page_owner_inited->enabled))
+		return true;
+	return false;
+
 }
 
 static bool check_unaccounted(char *buf, ssize_t count,
@@ -1191,7 +1190,17 @@ static void md_dma_buf_info(char *m, size_t dump_size)
 			"size", "flags", "mode", "count", "ino");
 	buf.offset = ret;
 
-	ret = get_dmabuf_debugfs_data(dump_bufinfo, (void *)&dma_buf_priv);
+	{
+		struct dma_buf *dmabuf;
+
+		ret = 0;
+		for (dmabuf = dma_buf_iter_begin(); dmabuf;
+		     dmabuf = dma_buf_iter_next(dmabuf)) {
+			ret = dump_bufinfo(dmabuf, (void *)&dma_buf_priv);
+			if (ret)
+				break;
+		}
+	}
 	if (ret)
 		pr_err("Error occurred during dmabuf debugfs data collection!\n");
 
@@ -1524,4 +1533,4 @@ int md_minidump_memory_init(void)
 	return error;
 }
 
-MODULE_IMPORT_NS(DMA_BUF);
+MODULE_IMPORT_NS("DMA_BUF");

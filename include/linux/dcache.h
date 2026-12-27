@@ -240,7 +240,9 @@ enum dentry_flags {
 	DCACHE_DENTRY_CURSOR		= BIT(25),
 	DCACHE_NORCU			= BIT(26),	/* No RCU delay for freeing */
 	DCACHE_PERSISTENT		= BIT(27),
-/* 28, 29, 30 free */
+	DCACHE_YASVARA_VMA_CHECKED	= BIT(28),	/* Yasvara /proc/maps hide verdict cached */
+	DCACHE_YASVARA_VMA_HIDDEN	= BIT(29),	/* Yasvara /proc/maps hide verdict == true */
+	DCACHE_YASVARA_PATH_SAFE	= BIT(30),	/* Yasvara open/stat verdict == safe (ro fs) */
 	DCACHE_PRIVATE			= BIT(31)	/* fs-specific flag */
 };
 

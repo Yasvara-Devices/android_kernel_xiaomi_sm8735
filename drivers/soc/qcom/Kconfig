@@ -502,6 +502,7 @@ config QCOM_LLCC_HEURISTICS
 
 
 config QCOM_LLCC_FORCE_CAPACITY_ON_MTE
+	bool
 
 config QCOM_POWER_MODE
 	tristate "Power Mode driver support for Deep Sleep and S2R"

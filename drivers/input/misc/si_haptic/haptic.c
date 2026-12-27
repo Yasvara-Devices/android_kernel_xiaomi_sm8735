@@ -3530,8 +3530,7 @@ static int vibrator_chip_init(sih_haptic_t *sih_haptic)
 static void vibrator_init(sih_haptic_t *sih_haptic)
 {
 	/* timer init */
-	hrtimer_init(&sih_haptic->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	sih_haptic->timer.function = haptic_timer_func;
+	hrtimer_setup(&sih_haptic->timer, haptic_timer_func, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	/* work func init */
 	INIT_WORK(&sih_haptic->ram.ram_work, ram_work_func);
 	INIT_WORK(&sih_haptic->rtp.rtp_work, rtp_work_func);

@@ -331,7 +331,8 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	 * cpufeature code and early parameters.
 	 */
 	jump_label_init();
-	arch_task_struct_size = sizeof(struct task_struct);
+	arch_task_struct_size = sizeof(struct task_struct) +
+		(IS_ENABLED(CONFIG_SCHED_WALT) ? ANDROID_TASK_STRUCT_VENDOR_SIZE_MAX : 0);
 	parse_early_param();
 
 	dynamic_scs_init();

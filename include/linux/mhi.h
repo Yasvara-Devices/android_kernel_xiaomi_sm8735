@@ -8,6 +8,7 @@
 #define _MHI_H_
 
 #include <linux/device.h>
+#include <linux/mod_devicetable.h>
 #include <linux/dma-direction.h>
 #include <linux/mutex.h>
 #include <linux/skbuff.h>

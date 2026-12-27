@@ -83,7 +83,9 @@ static inline bool pde_is_permanent(const struct proc_dir_entry *pde)
 static inline void pde_make_permanent(struct proc_dir_entry *pde)
 {
 	/* Ensure magic flag does something. */
+#ifndef MODULE
 	static_assert(PROC_ENTRY_PERMANENT != 0);
+#endif
 	pde->flags |= PROC_ENTRY_PERMANENT;
 }
 
@@ -399,6 +401,9 @@ struct proc_maps_private {
 #ifdef CONFIG_NUMA
 	struct mempolicy *task_mempolicy;
 #endif
+	const struct file *yasvara_last_file;
+	bool yasvara_last_hide;
+	bool yasvara_hide_active;
 } __randomize_layout;
 
 struct mm_struct *proc_mem_open(struct inode *inode, unsigned int mode);

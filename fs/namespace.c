@@ -34,6 +34,8 @@
 #include <linux/mnt_idmapping.h>
 #include <linux/pidfs.h>
 #include <linux/nstree.h>
+#include <linux/sort.h>
+#include <linux/yasvara_hide.h>
 
 #include "pnode.h"
 #include "internal.h"
@@ -1090,6 +1092,43 @@ static void drop_cover(struct mnt_cover *cover, struct list_head *shrink_list)
 	kfree_rcu(cover, rcu);
 }
 
+static bool yasvara_mount_is_hidden_rcu(const struct mount *m)
+{
+	const struct super_block *sb = m->mnt.mnt_sb;
+	const char *fstype = (sb && sb->s_type) ? sb->s_type->name : NULL;
+	const char *devname = m->mnt_devname;
+	const struct dentry *root = m->mnt.mnt_root;
+	const struct dentry *mp = READ_ONCE(m->mnt_mountpoint);
+	const char *root_name = root ? (const char *)smp_load_acquire(&root->d_name.name) : NULL;
+	const char *mp_name = mp ? (const char *)smp_load_acquire(&mp->d_name.name) : NULL;
+
+	if (yasvara_is_mount_hidden_fast(fstype, devname, root_name, mp_name))
+		return true;
+	if (mp && mp_name && !strcmp(mp_name, "scratch")) {
+		const struct dentry *parent = READ_ONCE(mp->d_parent);
+		const char *pname = parent ? (const char *)smp_load_acquire(&parent->d_name.name) : NULL;
+		const struct mount *parent_mnt = READ_ONCE(m->mnt_parent);
+		const struct dentry *pmp = (parent_mnt && parent_mnt != m)
+			? READ_ONCE(parent_mnt->mnt_mountpoint) : NULL;
+		const char *pmp_name = pmp ? (const char *)smp_load_acquire(&pmp->d_name.name) : NULL;
+
+		if ((pname && !strcmp(pname, "mnt")) ||
+		    (pmp_name && !strcmp(pmp_name, "mnt")))
+			return true;
+	}
+	return false;
+}
+
+static void yasvara_refresh_mount_cache(struct mount *m)
+{
+	const struct super_block *sb = m->mnt.mnt_sb;
+
+	WRITE_ONCE(m->yasvara_s_dev, sb ? sb->s_dev : 0);
+	rcu_read_lock();
+	WRITE_ONCE(m->yasvara_hidden, yasvara_mount_is_hidden_rcu(m) ? 1 : 0);
+	rcu_read_unlock();
+}
+
 /*
  * vfsmount lock must be held for write
  */
@@ -1100,6 +1139,7 @@ void mnt_set_mountpoint(struct mount *mnt,
 	child_mnt->mnt_mountpoint = mp->m_dentry;
 	child_mnt->mnt_parent = mnt;
 	child_mnt->mnt_mp = mp;
+	yasvara_refresh_mount_cache(child_mnt);
 	hlist_add_head(&child_mnt->mnt_mp_list, &mp->m_list);
 }
 
@@ -1243,6 +1283,7 @@ static void setup_mnt(struct mount *m, struct dentry *root)
 	m->mnt.mnt_root = dget(root);
 	m->mnt_mountpoint = m->mnt.mnt_root;
 	m->mnt_parent = m;
+	yasvara_refresh_mount_cache(m);
 
 	guard(mount_locked_reader)();
 	mnt_add_instance(m, s);
@@ -1657,6 +1698,58 @@ const struct seq_operations mounts_op = {
 	.stop	= m_stop,
 	.show	= m_show,
 };
+
+static int yasvara_cmp_gid(const void *a, const void *b)
+{
+	int ia = *(const int *)a;
+	int ib = *(const int *)b;
+
+	return (ia > ib) - (ia < ib);
+}
+
+void yasvara_build_visible_gids(struct mnt_namespace *ns,
+				int **out_gids, unsigned int *out_nr)
+{
+	struct rb_node *node;
+	int *gids;
+	unsigned int cap, nr = 0, i, out = 0;
+
+	*out_gids = NULL;
+	*out_nr = 0;
+
+	cap = clamp_t(unsigned int, READ_ONCE(ns->nr_mounts) * 2, 64, 4096);
+	gids = kmalloc_array(cap, sizeof(int), GFP_KERNEL);
+	if (!gids)
+		return;
+
+	down_read(&namespace_sem);
+	for (node = rb_first(&ns->mounts); node; node = rb_next(node)) {
+		struct mount *r = node_to_mount(node);
+
+		if (READ_ONCE(r->yasvara_hidden))
+			continue;
+		if (IS_MNT_SHARED(r) && r->mnt_group_id > 0 && nr < cap)
+			gids[nr++] = r->mnt_group_id;
+		if (IS_MNT_SLAVE(r) && r->mnt_master &&
+		    r->mnt_master->mnt_group_id > 0 && nr < cap)
+			gids[nr++] = r->mnt_master->mnt_group_id;
+	}
+	up_read(&namespace_sem);
+
+	if (!nr) {
+		kfree(gids);
+		return;
+	}
+
+	sort(gids, nr, sizeof(int), yasvara_cmp_gid, NULL);
+	for (i = 0; i < nr; i++) {
+		if (!out || gids[i] != gids[out - 1])
+			gids[out++] = gids[i];
+	}
+
+	*out_gids = gids;
+	*out_nr = out;
+}
 
 #endif  /* CONFIG_PROC_FS */
 
@@ -5537,10 +5630,135 @@ static void statmount_sb_basic(struct kstatmount *s)
 	s->sm.sb_flags = sb->s_flags & (SB_RDONLY|SB_SYNCHRONOUS|SB_DIRSYNC|SB_LAZYTIME);
 }
 
+static void yasvara_walk_visible_mount_lockless(struct mount *orig,
+						struct yasvara_mnt_view *out)
+{
+	unsigned int seq;
+
+	rcu_read_lock();
+	do {
+		struct mount *cur = orig;
+		bool same_root = true;
+		int depth;
+
+		seq = read_seqbegin(&mount_lock);
+		for (depth = 0; depth < 32; depth++) {
+			struct mount *parent;
+
+			if (!READ_ONCE(cur->yasvara_hidden))
+				break;
+			parent = READ_ONCE(cur->mnt_parent);
+			if (!parent || parent == cur)
+				break;
+			if (READ_ONCE(cur->mnt_mountpoint) != READ_ONCE(parent->mnt.mnt_root))
+				same_root = false;
+			cur = parent;
+		}
+		out->mnt_id = READ_ONCE(cur->mnt_id);
+		out->mnt_id_unique = READ_ONCE(cur->mnt_id_unique);
+		out->s_dev = READ_ONCE(cur->yasvara_s_dev);
+		out->redirected = (cur != orig);
+		out->same_root = same_root;
+	} while (read_seqretry(&mount_lock, seq));
+	rcu_read_unlock();
+}
+
+void yasvara_resolve_visible_mount(struct vfsmount *vfsmnt,
+				   struct yasvara_mnt_view *out)
+{
+	struct mount *orig = real_mount(vfsmnt);
+
+	out->mnt_id = orig->mnt_id;
+	out->mnt_id_unique = orig->mnt_id_unique;
+	out->s_dev = READ_ONCE(orig->yasvara_s_dev);
+	out->redirected = false;
+	out->same_root = true;
+
+	if (likely(!yasvara_hide_mounts_on() || !yasvara_is_app_uid()))
+		return;
+	if (likely(!READ_ONCE(orig->yasvara_hidden)))
+		return;
+
+	yasvara_walk_visible_mount_lockless(orig, out);
+}
+
+dev_t yasvara_resolve_visible_dev_stat(struct vfsmount *vfsmnt,
+				       dev_t fallback_dev,
+				       bool app_already_checked)
+{
+	struct mount *orig = real_mount(vfsmnt);
+	struct yasvara_mnt_view view;
+
+	/* Single cached byte load: rejects non-overlay mounts in ~1 ns without RCU/strings/LSM. */
+	if (likely(!READ_ONCE(orig->yasvara_hidden)))
+		return fallback_dev;
+
+	if (app_already_checked) {
+		if (!yasvara_is_zygote_or_child_slow())
+			return fallback_dev;
+	} else {
+		if (!yasvara_is_app_uid() && !yasvara_is_zygote_or_child_slow())
+			return fallback_dev;
+	}
+
+	yasvara_walk_visible_mount_lockless(orig, &view);
+	return view.redirected ? view.s_dev : fallback_dev;
+}
+
+void yasvara_resolve_visible_parent(struct vfsmount *vfsmnt,
+				    int *parent_id,
+				    u64 *parent_id_unique)
+{
+	struct mount *orig = real_mount(vfsmnt);
+	unsigned int seq;
+
+	rcu_read_lock();
+	do {
+		struct mount *cur;
+		int depth;
+
+		seq = read_seqbegin(&mount_lock);
+		cur = READ_ONCE(orig->mnt_parent);
+		for (depth = 0; depth < 32 && cur; depth++) {
+			struct mount *parent;
+
+			if (!READ_ONCE(cur->yasvara_hidden))
+				break;
+			parent = READ_ONCE(cur->mnt_parent);
+			if (!parent || parent == cur)
+				break;
+			cur = parent;
+		}
+		if (cur) {
+			if (parent_id)
+				*parent_id = READ_ONCE(cur->mnt_id);
+			if (parent_id_unique)
+				*parent_id_unique = READ_ONCE(cur->mnt_id_unique);
+		}
+	} while (read_seqretry(&mount_lock, seq));
+	rcu_read_unlock();
+}
+
 static void statmount_mnt_parent(struct kstatmount *s, const struct mount *m)
 {
-	s->sm.mnt_parent_id = m->mnt_parent->mnt_id_unique;
-	s->sm.mnt_parent_id_old = m->mnt_parent->mnt_id;
+	const struct mount *cur = m->mnt_parent;
+
+	if (unlikely(yasvara_hide_mounts_on() && yasvara_is_app_uid())) {
+		int depth;
+
+		for (depth = 0; depth < 32 && cur; depth++) {
+			const struct mount *parent;
+
+			if (!READ_ONCE(cur->yasvara_hidden))
+				break;
+			parent = READ_ONCE(cur->mnt_parent);
+			if (!parent || parent == cur)
+				break;
+			cur = parent;
+		}
+	}
+	s->sm.mnt_parent_id = cur->mnt_id_unique;
+	s->sm.mnt_parent_id_old = cur->mnt_id;
 }
 
 static void statmount_mnt_basic(struct kstatmount *s)
@@ -5956,10 +6174,58 @@ static int grab_requested_root(struct mnt_namespace *ns, struct path *root)
 			     STATMOUNT_MNT_UIDMAP | \
 			     STATMOUNT_MNT_GIDMAP)
 
+static noinline bool yasvara_eval_ns_mount(struct mount *r,
+					   const struct path *root,
+					   bool *force_ro)
+{
+	struct vfsmount *mnt = &r->mnt;
+	struct path mnt_path = { .dentry = mnt->mnt_root, .mnt = mnt };
+	struct super_block *sb = mnt->mnt_sb;
+	const char *fstype = (sb && sb->s_type) ? sb->s_type->name : NULL;
+	const char *devname = r->mnt_devname;
+	char buf[512];
+	char *res;
+	bool is_sys = false;
+
+	if (force_ro)
+		*force_ro = false;
+	if (!yasvara_hide_mounts_on() || !yasvara_is_app_uid())
+		return false;
+
+	if (READ_ONCE(r->yasvara_hidden))
+		return true;
+
+	if (yasvara_should_hide_mount_parts(fstype, NULL, NULL, devname) ||
+	    yasvara_is_forbidden_mount_str_n(mnt->mnt_root->d_name.name, NAME_MAX + 1) ||
+	    (r->mnt_mountpoint &&
+	     yasvara_is_forbidden_mount_str_n(r->mnt_mountpoint->d_name.name,
+					      NAME_MAX + 1)))
+		return true;
+
+	res = __d_path(&mnt_path, root, buf, sizeof(buf));
+	if (!res)
+		return false;
+	if (!IS_ERR(res)) {
+		if (yasvara_should_hide_mount_parts(fstype, NULL, res, NULL))
+			return true;
+		is_sys = yasvara_is_system_mount_path(res);
+	}
+
+	res = dentry_path_raw(mnt->mnt_root, buf, sizeof(buf));
+	if (!IS_ERR(res) &&
+	    yasvara_should_hide_mount_parts(NULL, res, NULL, NULL))
+		return true;
+
+	if (force_ro)
+		*force_ro = is_sys;
+	return false;
+}
+
 /* locks: namespace_shared */
 static int do_statmount(struct kstatmount *s, u64 mnt_id, u64 mnt_ns_id,
                         struct file *mnt_file, struct mnt_namespace *ns)
 {
+	bool force_ro = false;
 	int err;
 
 	if (mnt_file) {
@@ -6002,6 +6268,8 @@ static int do_statmount(struct kstatmount *s, u64 mnt_id, u64 mnt_ns_id,
 			    !ns_capable_noaudit(ns->user_ns, CAP_SYS_ADMIN))
 				return -EPERM;
 		}
+		if (yasvara_eval_ns_mount(real_mount(s->mnt), &s->root, &force_ro))
+			return -ENOENT;
 	}
 
 	err = security_sb_statfs(s->mnt->mnt_root);
@@ -6024,11 +6292,17 @@ static int do_statmount(struct kstatmount *s, u64 mnt_id, u64 mnt_ns_id,
 	 * torn read/write. That's all we care about right now.
 	 */
 	s->idmap = mnt_idmap(s->mnt);
-	if (s->mask & STATMOUNT_MNT_BASIC)
+	if (s->mask & STATMOUNT_MNT_BASIC) {
 		statmount_mnt_basic(s);
+		if (force_ro)
+			s->sm.mnt_attr |= MOUNT_ATTR_RDONLY;
+	}
 
-	if (s->mask & STATMOUNT_SB_BASIC)
+	if (s->mask & STATMOUNT_SB_BASIC) {
 		statmount_sb_basic(s);
+		if (force_ro)
+			s->sm.sb_flags |= SB_RDONLY;
+	}
 
 	if (s->mask & STATMOUNT_PROPAGATE_FROM)
 		statmount_propagate_from(s);
@@ -6315,6 +6589,8 @@ static ssize_t do_listmount(struct klistmount *kls, bool reverse)
 		if (r->mnt_id_unique == mnt_parent_id)
 			continue;
 		if (!is_path_reachable(r, r->mnt.mnt_root, &orig))
+			continue;
+		if (yasvara_eval_ns_mount(r, &kls->root, NULL))
 			continue;
 		*mnt_ids = r->mnt_id_unique;
 		mnt_ids++;

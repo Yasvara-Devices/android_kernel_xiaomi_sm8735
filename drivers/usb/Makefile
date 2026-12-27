@@ -71,4 +71,3 @@ obj-y += extcon/
 obj-y += pd/
 obj-y += redriver/
 obj-y += repeater/
-obj-y += typec/ucsi/

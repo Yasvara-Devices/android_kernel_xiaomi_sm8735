@@ -40,7 +40,7 @@
 #define PMW6100_GPIO_INT_OWNER_CO_PROC	0x0E
 #define PMW6100_GPIO_INT_OWNER_APPS	0x0F
 
-static void qti_pmic_lpm_syscore_shutdown(void);
+static void qti_pmic_lpm_syscore_shutdown(void *data);
 
 enum ambient_status {
 	AMBIENT_EXIT = 0,
@@ -284,8 +284,12 @@ static struct attribute *twm_ambient_attrs[] = {
 };
 ATTRIBUTE_GROUPS(twm_ambient);
 
-static struct syscore_ops qti_pmic_lpm_syscore_ops = {
+static const struct syscore_ops qti_pmic_lpm_syscore_ops = {
 	.shutdown = qti_pmic_lpm_syscore_shutdown,
+};
+
+static struct syscore qti_pmic_lpm_syscore = {
+	.ops = &qti_pmic_lpm_syscore_ops,
 };
 
 static int pmic_get_wakeup_status(struct qti_pmic_lpm *chip)
@@ -385,7 +389,7 @@ static int qti_pmic_lpm_probe(struct platform_device *pdev)
 	 * Hence notify co-proc in syscore_ops shutdown callback which is
 	 * called after all the driver shutdown callbacks are called.
 	 */
-	register_syscore_ops(&qti_pmic_lpm_syscore_ops);
+	register_syscore(&qti_pmic_lpm_syscore);
 
 	dev_info(chip->dev, "qti-pmic-lpm probe successful\n");
 
@@ -411,7 +415,7 @@ static void qti_pmic_lpm_remove(struct platform_device *pdev)
 #define TWM_HANDSHAKE_RETRY_COUNT 50
 #define TWM_HANDSHAKE_COMPLETION_DATA 0x02
 
-static void qti_pmic_lpm_syscore_shutdown(void)
+static void qti_pmic_lpm_syscore_shutdown(void *data)
 {
 	int rc = 0;
 	u8 data = 0, count = TWM_HANDSHAKE_RETRY_COUNT;

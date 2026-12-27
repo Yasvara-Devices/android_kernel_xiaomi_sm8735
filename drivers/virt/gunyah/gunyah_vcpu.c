@@ -568,8 +568,7 @@ static long gunyah_vcpu_bind(struct gunyah_vm_function_instance *f)
 	mutex_init(&vcpu->run_lock);
 	kref_init(&vcpu->kref);
 	init_completion(&vcpu->ready);
-	hrtimer_init(&priv->wakeup_timer, CLOCK_MONOTONIC, HRTIMER_MODE_ABS);
-	priv->wakeup_timer.function = gunyah_vcpu_wakeup_timer_fn;
+	hrtimer_setup(&priv->wakeup_timer, gunyah_vcpu_wakeup_timer_fn, CLOCK_MONOTONIC, HRTIMER_MODE_ABS);
 
 	page = alloc_page(GFP_KERNEL | __GFP_ZERO);
 	if (!page) {

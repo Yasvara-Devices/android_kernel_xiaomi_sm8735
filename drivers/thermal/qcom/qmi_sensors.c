@@ -500,7 +500,7 @@ static int thermal_qmi_new_server(struct qmi_handle *qmi,
 	struct sockaddr_qrtr sq = {AF_QIPCRTR, service->node, service->port};
 
 	mutex_lock(&ts->mutex);
-	kernel_connect(qmi->sock, (struct sockaddr *)&sq, sizeof(sq), 0);
+	kernel_connect(qmi->sock, (struct sockaddr_unsized *)&sq, sizeof(sq), 0);
 	mutex_unlock(&ts->mutex);
 	queue_work(system_highpri_wq, &ts->svc_arrive_work);
 

@@ -560,6 +560,9 @@ struct ufs_qcom_host {
 	struct mutex phy_mutex;
 	struct ufs_qcom_qos_req *ufs_qos;
 	struct ufs_qcom_thermal uqt;
+	void __iomem *mcq_sqd_base;
+	resource_size_t mcq_sqd_off;
+	void __iomem *mcq_vs_base;
 	/* FlashPVL entries */
 	bool err_occurred;
 	bool crash_on_err;
@@ -638,31 +641,7 @@ static inline bool is_shared_ice_supported(struct ufs_qcom_host *host)
 	return !!(host->caps & UFS_QCOM_CAP_SHARED_ICE);
 }
 
-/**
- * ufshcd_dme_rmw - get modify set a dme attribute
- * @hba - per adapter instance
- * @mask - mask to apply on read value
- * @val - actual value to write
- * @attr - dme attribute
- */
-static inline int ufshcd_dme_rmw(struct ufs_hba *hba, u32 mask,
-				 u32 val, u32 attr)
-{
-	u32 cfg = 0;
-	int err = 0;
-
-	err = ufshcd_dme_get(hba, UIC_ARG_MIB(attr), &cfg);
-	if (err)
-		goto out;
-
-	cfg &= ~mask;
-	cfg |= (val & mask);
-
-	err = ufshcd_dme_set(hba, UIC_ARG_MIB(attr), cfg);
-
-out:
-	return err;
-}
+/* ufshcd_dme_rmw() is provided by <ufs/ufshcd.h> in Linux 7.4 */
 
 /*
  *  IOCTL opcode for ufs queries has the following opcode after

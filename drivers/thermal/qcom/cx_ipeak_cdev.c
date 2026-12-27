@@ -220,7 +220,7 @@ static int cxip_lm_cdev_probe(struct platform_device *pdev)
 
 	strscpy(cxip_dev->cdev_name, np->name, THERMAL_NAME_LENGTH);
 	cxip_dev->cool_dev = thermal_of_cooling_device_register(
-					np, cxip_dev->cdev_name, cxip_dev,
+					np, 0, cxip_dev->cdev_name, cxip_dev,
 					&cxip_lm_device_ops);
 	if (IS_ERR(cxip_dev->cool_dev)) {
 		ret = PTR_ERR(cxip_dev->cool_dev);

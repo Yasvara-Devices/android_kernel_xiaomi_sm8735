@@ -112,7 +112,7 @@ static int hyp_unassign_sg(struct sg_table *sgt, int *source_vm_list,
 
 	if (clear_page_private)
 		for_each_sg(sgt->sgl, sg, sgt->nents, i)
-			ClearPagePrivate(sg_page(sg));
+			page_folio(sg_page(sg))->private = NULL;
 out:
 	return ret;
 }
@@ -151,7 +151,7 @@ static int hyp_assign_sg(struct sg_table *sgt, int *dest_vm_list,
 	}
 	if (set_page_private)
 		for_each_sg(sgt->sgl, sg, sgt->nents, i)
-			SetPagePrivate(sg_page(sg));
+			page_folio(sg_page(sg))->private = (void *)1;
 
 out_free_dest:
 	kfree(dest_perms);

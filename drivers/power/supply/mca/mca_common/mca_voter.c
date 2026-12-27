@@ -643,7 +643,7 @@ int mca_vote_override(struct mca_votable *votable, const char *override_client,
 		rc = votable->callback(votable, votable->data, val,
 				       override_client);
 		if (!rc) {
-			strncpy(votable->override_client, override_client,
+			strscpy(votable->override_client, override_client,
 				CLIENT_MAX_LEN);
 			votable->override_result = val;
 			mca_log_err("%s ovrried vote %d", override_client,

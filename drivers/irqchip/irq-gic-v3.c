@@ -21,6 +21,7 @@
 #include <linux/refcount.h>
 #include <linux/slab.h>
 #include <linux/iopoll.h>
+#include <linux/syscore_ops.h>
 #include <trace/hooks/gic_v3.h>
 
 #include <linux/irqchip.h>
@@ -920,7 +921,7 @@ static void __exception_irq_entry gic_handle_irq(struct pt_regs *regs)
 		__gic_handle_irq_from_irqson(regs);
 }
 
-static void __init gic_dist_init(void)
+static void gic_dist_init(void)
 {
 	unsigned int i;
 	u64 affinity;
@@ -980,6 +981,18 @@ static void __init gic_dist_init(void)
 	for (i = 0; i < GIC_ESPI_NR; i++)
 		gic_write_irouter(affinity, base + GICD_IROUTERnE + i * 8);
 }
+
+void gic_v3_dist_init(void)
+{
+	gic_dist_init();
+}
+EXPORT_SYMBOL_GPL(gic_v3_dist_init);
+
+void gic_v3_dist_wait_for_rwp(void)
+{
+	gic_dist_wait_for_rwp();
+}
+EXPORT_SYMBOL_GPL(gic_v3_dist_wait_for_rwp);
 
 static int gic_iterate_rdists(int (*fn)(struct redist_region *, void __iomem *))
 {
@@ -1300,6 +1313,12 @@ static void gic_cpu_init(void)
 	gic_cpu_sys_reg_init();
 }
 
+void gic_v3_cpu_init(void)
+{
+	gic_cpu_init();
+}
+EXPORT_SYMBOL_GPL(gic_v3_cpu_init);
+
 #ifdef CONFIG_SMP
 
 #define MPIDR_TO_SGI_RS(mpidr)	(MPIDR_RS(mpidr) << ICC_SGI1R_RS_SHIFT)
@@ -1509,6 +1528,24 @@ static void gic_cpu_pm_init(void)
 #else
 static inline void gic_cpu_pm_init(void) { }
 #endif /* CONFIG_CPU_PM */
+
+#ifdef CONFIG_PM_SLEEP
+static int gic_v3_suspend(void *data)
+{
+	int ret = 0;
+
+	trace_android_vh_gic_v3_suspend(&gic_data, &ret);
+	return ret;
+}
+
+static const struct syscore_ops gic_syscore_ops = {
+	.suspend = gic_v3_suspend,
+};
+
+static struct syscore gic_syscore = {
+	.ops = &gic_syscore_ops,
+};
+#endif
 
 static struct irq_chip gic_chip = {
 	.name			= "GICv3",
@@ -2057,6 +2094,9 @@ static int __init gic_init_bases(phys_addr_t dist_phys_base,
 	gic_enable_nmi_support();
 	gic_smp_init();
 	gic_cpu_pm_init();
+#ifdef CONFIG_PM_SLEEP
+	register_syscore(&gic_syscore);
+#endif
 
 	if (gic_dist_supports_lpis()) {
 		its_init(handle, &gic_data.rdists, gic_data.domain, dist_prio_irq);

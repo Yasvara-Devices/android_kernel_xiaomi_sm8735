@@ -1695,7 +1695,7 @@ int geni_gsi_common_request_channel(struct gsi_common *gsi)
 	int ret = 0;
 
 	if (!gsi->tx.ch) {
-		gsi->tx.ch = dma_request_slave_channel(gsi->dev, "tx");
+		gsi->tx.ch = ({ struct dma_chan *__dc = dma_request_chan(gsi->dev, "tx"); IS_ERR(__dc) ? NULL : __dc; });
 		if (!gsi->tx.ch) {
 			GSI_SE_ERR(gsi->ipc, true, gsi->dev, "tx dma req slv chan ret:%d\n", -EIO);
 			return -EIO;
@@ -1703,7 +1703,7 @@ int geni_gsi_common_request_channel(struct gsi_common *gsi)
 	}
 
 	if (!gsi->rx.ch) {
-		gsi->rx.ch = dma_request_slave_channel(gsi->dev, "rx");
+		gsi->rx.ch = ({ struct dma_chan *__dc = dma_request_chan(gsi->dev, "rx"); IS_ERR(__dc) ? NULL : __dc; });
 		if (!gsi->rx.ch) {
 			GSI_SE_ERR(gsi->ipc, true, gsi->dev, "rx dma req slv chan ret:%d\n", -EIO);
 			dma_release_channel(gsi->tx.ch);

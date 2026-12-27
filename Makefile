@@ -617,7 +617,8 @@ LINUXINCLUDE    := \
 		-I$(objtree)/arch/$(SRCARCH)/include/generated \
 		-I$(srctree)/include \
 		-I$(objtree)/include \
-		$(USERINCLUDE)
+		$(USERINCLUDE) \
+		-I$(srctree)
 
 KBUILD_AFLAGS   := -D__ASSEMBLY__ -fno-PIE
 
@@ -1021,6 +1022,21 @@ ifdef CONFIG_CC_HAS_AUTO_VAR_INIT_ZERO_ENABLER
 CC_AUTO_VAR_INIT_ZERO_ENABLER := -enable-trivial-auto-var-init-zero-knowing-it-will-be-removed-from-clang
 export CC_AUTO_VAR_INIT_ZERO_ENABLER
 KBUILD_CFLAGS	+= $(CC_AUTO_VAR_INIT_ZERO_ENABLER)
+endif
+endif
+
+# Keep zero-init for out-of-tree vendor modules even when the core kernel
+# runs with CONFIG_INIT_STACK_NONE=y. QCOM techpacks (display, camera,
+# fastrpc, etc.) are only validated against GKI's INIT_STACK_ALL_ZERO and
+# contain latent uninitialized stack locals; keeping zero-init on KBUILD_EXTMOD
+# avoids silent failures while core hot paths (sched, mm, syscall, binder, fs)
+# run without stack-zeroing overhead.
+ifdef CONFIG_INIT_STACK_NONE
+ifneq ($(KBUILD_EXTMOD),)
+KBUILD_CFLAGS	+= -ftrivial-auto-var-init=zero
+ifdef CONFIG_CC_HAS_AUTO_VAR_INIT_ZERO_ENABLER
+KBUILD_CFLAGS	+= -enable-trivial-auto-var-init-zero-knowing-it-will-be-removed-from-clang
+endif
 endif
 endif
 
@@ -1533,6 +1549,18 @@ PHONY += archheaders archscripts
 
 hdr-inst := -f $(srctree)/scripts/Makefile.headersinst obj
 
+ext-mod-dir := ../sm8735-modules
+ext-mod-dirs := \
+	$(ext-mod-dir)/qcom/opensource/audio-kernel \
+	$(ext-mod-dir)/qcom/opensource/dataipa/drivers/platform/msm \
+	$(ext-mod-dir)/qcom/opensource/display-drivers \
+	$(ext-mod-dir)/qcom/opensource/touch-drivers \
+	$(ext-mod-dir)/qcom/opensource/mm-sys-kernel/ubwcp \
+	$(ext-mod-dir)/qcom/opensource/securemsm-kernel/smmu-proxy \
+	$(ext-mod-dir)/qcom/opensource/video-driver \
+	$(ext-mod-dir)/nxp/opensource/driver
+ext-mod-dirs := $(subst $(srctree)/,,$(ext-mod-dirs))
+
 PHONY += headers
 headers: $(version_h) scripts_unifdef uapi-asm-generic archheaders
 ifdef HEADER_ARCH
@@ -1540,6 +1568,11 @@ ifdef HEADER_ARCH
 else
 	$(Q)$(MAKE) $(hdr-inst)=include/uapi
 	$(Q)$(MAKE) $(hdr-inst)=arch/$(SRCARCH)/include/uapi
+	$(Q)for d in $(ext-mod-dirs); do \
+		if [ -d "$(srctree)/$$d/include/uapi" ]; then \
+			$(MAKE) $(hdr-inst)=$$d/include/uapi; \
+		fi; \
+	done
 endif
 
 ifdef CONFIG_HEADERS_INSTALL

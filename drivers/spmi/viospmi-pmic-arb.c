@@ -823,7 +823,7 @@ static int virtio_spmi_probe(struct virtio_device *vdev)
 	}
 
 	dev_dbg(&vdev->dev, "adding irq domain\n");
-	pa->domain = irq_domain_add_tree((vdev->dev.parent)->of_node,
+	pa->domain = irq_domain_create_tree(of_fwnode_handle((vdev->dev.parent)->of_node),
 					 &pmic_arb_irq_domain_ops, pa);
 	if (!pa->domain) {
 		dev_err(&vdev->dev, "unable to create irq_domain\n");

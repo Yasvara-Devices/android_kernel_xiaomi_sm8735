@@ -35,6 +35,7 @@
 #include <linux/fcntl.h>
 #include <linux/device_cgroup.h>
 #include <linux/fs_struct.h>
+#include <linux/yasvara_hide.h>
 #include <linux/posix_acl.h>
 #include <linux/hash.h>
 #include <linux/bitops.h>
@@ -1974,17 +1975,26 @@ static inline int may_lookup(const struct mnt_idmap *idmap,
 		return 0;
 
 	// If we failed, and we weren't in LOOKUP_RCU, it's final
-	if (!(nd->flags & LOOKUP_RCU))
+	if (!(nd->flags & LOOKUP_RCU)) {
+		if (unlikely(err == -EACCES && yasvara_should_hide_stat(&nd->path)))
+			return -ENOENT;
 		return err;
+	}
 
 	// Drop out of RCU mode to make sure it wasn't transient
 	if (!try_to_unlazy(nd))
 		return -ECHILD;	// redo it all non-lazy
 
-	if (err != -ECHILD)	// hard error
+	if (err != -ECHILD) {	// hard error
+		if (unlikely(err == -EACCES && yasvara_should_hide_stat(&nd->path)))
+			return -ENOENT;
 		return err;
+	}
 
-	return lookup_inode_permission_may_exec(idmap, nd->inode, 0);
+	err = lookup_inode_permission_may_exec(idmap, nd->inode, 0);
+	if (unlikely(err == -EACCES && yasvara_should_hide_stat(&nd->path)))
+		return -ENOENT;
+	return err;
 }
 
 static int reserve_stack(struct nameidata *nd, struct path *link)
@@ -4819,6 +4829,8 @@ static int do_open(struct nameidata *nd,
 		if (error)
 			return error;
 	}
+	if (unlikely(yasvara_should_hide_open(&nd->path, open_flag)))
+		return -ENOENT;
 	if (!(file->f_mode & FMODE_CREATED))
 		audit_inode(nd->name, nd->path.dentry, 0);
 	idmap = mnt_idmap(nd->path.mnt);
@@ -4862,6 +4874,8 @@ static int do_open(struct nameidata *nd,
 		error = vfs_open_consume(&nd->path, file);
 	if (!error)
 		error = security_file_post_open(file, op->acc_mode);
+	if (!error)
+		yasvara_maybe_attach_shadow_prop(file);
 	if (!error && do_truncate)
 		error = handle_truncate(idmap, file);
 	if (unlikely(error > 0)) {

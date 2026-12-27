@@ -20,22 +20,22 @@
 #define CLIENT_ID_PROP "qcom,client-id"
 #define MPSS_RMTS_CLIENT_ID 1
 
-static int uio_get_mem_index(struct uio_info *info, struct vm_area_struct *vma)
+static int uio_get_mem_index(struct uio_info *info, struct vm_area_desc *desc)
 {
-	if (vma->vm_pgoff >= MAX_UIO_MAPS)
+	if (desc->pgoff >= MAX_UIO_MAPS)
 		return -EINVAL;
 
-	if (info->mem[vma->vm_pgoff].size == 0)
+	if (info->mem[desc->pgoff].size == 0)
 		return -EINVAL;
 
-	return (int)vma->vm_pgoff;
+	return (int)desc->pgoff;
 }
 
-static int sharedmem_mmap(struct uio_info *info, struct vm_area_struct *vma)
+static int sharedmem_mmap_prepare(struct uio_info *info,
+				  struct vm_area_desc *desc)
 {
-	int result;
 	struct uio_mem *mem;
-	int mem_index = uio_get_mem_index(info, vma);
+	int mem_index = uio_get_mem_index(info, desc);
 
 	if (mem_index < 0) {
 		pr_err("mem_index is invalid errno %d\n", mem_index);
@@ -44,27 +44,18 @@ static int sharedmem_mmap(struct uio_info *info, struct vm_area_struct *vma)
 
 	mem = info->mem + mem_index;
 
-	if (vma->vm_end - vma->vm_start > mem->size) {
+	if (desc->end - desc->start > mem->size) {
 		pr_err("vm_end[%lu] - vm_start[%lu] [%lu] > mem->size[%pa]\n",
-			vma->vm_end, vma->vm_start,
-			(vma->vm_end - vma->vm_start), &mem->size);
+			desc->end, desc->start,
+			(desc->end - desc->start), &mem->size);
 		return -EINVAL;
 	}
 	pr_debug("Attempting to setup mmap.\n");
 
-	vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
+	desc->page_prot = pgprot_writecombine(desc->page_prot);
+	mmap_action_remap_full(desc, mem->addr >> PAGE_SHIFT);
 
-	result = remap_pfn_range(vma,
-				 vma->vm_start,
-				 mem->addr >> PAGE_SHIFT,
-				 vma->vm_end - vma->vm_start,
-				 vma->vm_page_prot);
-	if (result != 0)
-		pr_err("mmap Failed with errno %d\n", result);
-	else
-		pr_debug("mmap success\n");
-
-	return result;
+	return 0;
 }
 
 /* Setup the shared ram permissions.
@@ -240,7 +231,7 @@ static int msm_sharedmem_probe(struct platform_device *pdev)
 				vm_nav_path);
 
 	/* Setup device */
-	info->mmap = sharedmem_mmap; /* Custom mmap function. */
+	info->mmap_prepare = sharedmem_mmap_prepare; /* Custom mmap function. */
 	info->name = clnt_res->name;
 	info->version = "1.0";
 	info->mem[0].addr = shared_mem_pyhsical;

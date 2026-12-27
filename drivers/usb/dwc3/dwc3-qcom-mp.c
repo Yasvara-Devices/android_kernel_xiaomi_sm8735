@@ -22,7 +22,7 @@
 #include <linux/usb/hcd.h>
 #include <linux/usb.h>
 #include <linux/pm_domain.h>
-#include "drivers/usb/dwc3/core.h"
+#include "core.h"
 
 /* USB QSCRATCH Hardware registers */
 #define QSCRATCH_HS_PHY_CTRL			0x10
@@ -1065,7 +1065,7 @@ MODULE_DEVICE_TABLE(of, dwc3_qcom_of_match);
 
 static struct platform_driver dwc3_qcom_driver = {
 	.probe		= dwc3_qcom_probe,
-	.remove_new	= dwc3_qcom_remove,
+	.remove		= dwc3_qcom_remove,
 	.driver		= {
 		.name	= "dwc3-qcom-mp",
 		.pm	= &dwc3_qcom_dev_pm_ops,

@@ -135,7 +135,7 @@ static int reg_cdev_probe(struct platform_device *pdev)
 	strscpy(reg_dev->reg_name, np->name, THERMAL_NAME_LENGTH);
 
 	reg_dev->cool_dev = thermal_of_cooling_device_register(
-					np, reg_dev->reg_name, reg_dev,
+					np, 0, reg_dev->reg_name, reg_dev,
 					&reg_device_ops);
 	if (IS_ERR(reg_dev->cool_dev)) {
 		ret = PTR_ERR(reg_dev->cool_dev);

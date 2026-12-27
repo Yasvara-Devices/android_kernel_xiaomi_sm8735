@@ -305,7 +305,7 @@ static int max31760_register_cdev(struct max31760_data *pdata)
 
 	snprintf(cdev_name, THERMAL_NAME_LENGTH, "fan-max31760");
 
-	pdata->cdev = thermal_of_cooling_device_register(pdata->dev->of_node, cdev_name,
+	pdata->cdev = thermal_of_cooling_device_register(pdata->dev->of_node, 0, cdev_name,
 						pdata, &max31760_cooling_ops);
 	if (IS_ERR(pdata->cdev)) {
 		ret = PTR_ERR(pdata->cdev);

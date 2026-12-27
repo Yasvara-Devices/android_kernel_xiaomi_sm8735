@@ -447,7 +447,7 @@ static int thermal_qmi_new_server(struct qmi_handle *qmi,
 
 	mutex_lock(&ts->mutex);
 	pr_debug("new QMI server is up, connecting..\n");
-	kernel_connect(qmi->sock, (struct sockaddr *)&sq, sizeof(sq), 0);
+	kernel_connect(qmi->sock, (struct sockaddr_unsized *)&sq, sizeof(sq), 0);
 	mutex_unlock(&ts->mutex);
 	queue_work(system_highpri_wq, &ts->svc_arrive_work);
 

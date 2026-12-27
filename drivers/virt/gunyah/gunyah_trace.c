@@ -518,7 +518,7 @@ static int __init gunyah_trace_init(void)
 		ret = -ENODEV;
 		goto unmap_mem;
 	}
-	gunyah_trace_data.parent_fwnode = of_node_to_fwnode(parent_irq_node);
+	gunyah_trace_data.parent_fwnode = of_fwnode_handle(parent_irq_node);
 	if (!gunyah_trace_data.parent_fwnode) {
 		pr_err("Failed to find interrupt parent domain of resource manager\n");
 		ret = -ENODEV;

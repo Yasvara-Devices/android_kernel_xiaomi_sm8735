@@ -9,6 +9,7 @@
 #include <linux/ipc_logging.h>
 #include <linux/irq.h>
 #include <linux/irqchip/chained_irq.h>
+#include <linux/irqchip/irq-msi-lib.h>
 #include <linux/irqdomain.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -339,15 +340,35 @@ static int qcom_msi_domain_prepare(struct irq_domain *domain, struct device *dev
 	return 0;
 }
 
-static struct msi_domain_ops qcom_msi_domain_ops = {
-	.msi_prepare	= qcom_msi_domain_prepare,
-};
+static bool qcom_msi_init_dev_msi_info(struct device *dev,
+				       struct irq_domain *domain,
+				       struct irq_domain *real_parent,
+				       struct msi_domain_info *info)
+{
+	if (!msi_lib_init_dev_msi_info(dev, domain, real_parent, info))
+		return false;
 
-static struct msi_domain_info qcom_msi_domain_info = {
-	.flags	= (MSI_FLAG_USE_DEF_DOM_OPS | MSI_FLAG_USE_DEF_CHIP_OPS |
-			MSI_FLAG_MULTI_PCI_MSI | MSI_FLAG_PCI_MSIX),
-	.ops	= &qcom_msi_domain_ops,
-	.chip	= &qcom_msi_irq_chip,
+	info->ops->msi_prepare = qcom_msi_domain_prepare;
+	info->chip->irq_enable = qcom_msi_unmask_irq;
+	info->chip->irq_disable = qcom_msi_mask_irq;
+	info->chip->irq_mask = qcom_msi_mask_irq;
+	info->chip->irq_unmask = qcom_msi_unmask_irq;
+	return true;
+}
+
+#define QCOM_ECAM_MSI_FLAGS_REQUIRED	(MSI_FLAG_USE_DEF_DOM_OPS | \
+					 MSI_FLAG_USE_DEF_CHIP_OPS)
+
+#define QCOM_ECAM_MSI_FLAGS_SUPPORTED	(MSI_GENERIC_FLAGS_MASK | \
+					 MSI_FLAG_MULTI_PCI_MSI | \
+					 MSI_FLAG_PCI_MSIX)
+
+static const struct msi_parent_ops qcom_msi_parent_ops = {
+	.required_flags		= QCOM_ECAM_MSI_FLAGS_REQUIRED,
+	.supported_flags	= QCOM_ECAM_MSI_FLAGS_SUPPORTED,
+	.bus_select_token	= DOMAIN_BUS_PCI_MSI,
+	.prefix			= "QCOM-ECAM-",
+	.init_dev_msi_info	= qcom_msi_init_dev_msi_info,
 };
 
 static int qcom_msi_irq_set_affinity(struct irq_data *data,
@@ -491,22 +512,21 @@ static const struct irq_domain_ops msi_domain_ops = {
 
 static int qcom_msi_alloc_domains(struct qcom_msi *msi)
 {
+	struct irq_domain_info info = {
+		.fwnode		= of_fwnode_handle(msi->dev->of_node),
+		.ops		= &msi_domain_ops,
+		.size		= msi->nr_virqs,
+		.host_data	= msi,
+	};
+
 	PCIE_DBG(msi, "entry\n");
 
-	msi->inner_domain = irq_domain_add_linear(NULL, msi->nr_virqs,
-						&msi_domain_ops, msi);
-	if (!msi->inner_domain) {
-		PCIE_ERR(msi, "failed to create IRQ inner domain, exit ret %d\n", -ENOMEM);
-		return -ENOMEM;
-	}
-
-	msi->msi_domain = pci_msi_create_irq_domain(of_node_to_fwnode(msi->dev->of_node),
-					&qcom_msi_domain_info, msi->inner_domain);
+	msi->msi_domain = msi_create_parent_irq_domain(&info, &qcom_msi_parent_ops);
 	if (!msi->msi_domain) {
 		PCIE_ERR(msi, "failed to create MSI domain, exit ret %d\n", -ENOMEM);
-		irq_domain_remove(msi->inner_domain);
 		return -ENOMEM;
 	}
+	msi->inner_domain = msi->msi_domain;
 
 	PCIE_DBG(msi, "exit ret success\n");
 	return 0;
@@ -573,7 +593,11 @@ static void qcom_msi_config(struct irq_domain *domain)
 	struct qcom_msi *msi;
 	int i;
 
-	msi = domain->parent->host_data;
+	if (!domain)
+		return;
+	msi = domain->parent ? domain->parent->host_data : domain->host_data;
+	if (!msi)
+		return;
 
 	PCIE_DBG(msi, "entry\n");
 
@@ -596,8 +620,11 @@ static void qcom_msi_deinit(struct qcom_msi *msi)
 {
 	PCIE_DBG(msi, "entry\n");
 
-	irq_domain_remove(msi->msi_domain);
-	irq_domain_remove(msi->inner_domain);
+	if (msi->msi_domain) {
+		irq_domain_remove(msi->msi_domain);
+		msi->msi_domain = NULL;
+		msi->inner_domain = NULL;
+	}
 
 	PCIE_DBG(msi, "exit\n");
 

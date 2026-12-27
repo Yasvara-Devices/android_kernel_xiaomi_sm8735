@@ -1014,6 +1014,11 @@ static struct task_struct *dup_task_struct(struct task_struct *orig, int node)
 #endif
 	android_init_vendor_data(tsk, 1);
 	android_init_oem_data(tsk, 1);
+#ifdef CONFIG_ARM64
+	if (arch_task_struct_size > sizeof(struct task_struct))
+		memset(android_task_vendor_data(tsk), 0,
+		       arch_task_struct_size - sizeof(struct task_struct));
+#endif
 
 	trace_android_vh_dup_task_struct(tsk, orig);
 	return tsk;

@@ -287,7 +287,7 @@ static int cc_init(struct device *dev, struct device_node *np, int *cpus)
 		}
 	}
 	scnprintf(cc_cdev->cdev_name, THERMAL_NAME_LENGTH, np->name);
-	cc_cdev->cdev = devm_thermal_of_cooling_device_register(
+	cc_cdev->cdev = devm_thermal_of_child_cooling_device_register(
 					dev, np,
 					cc_cdev->cdev_name, cc_cdev,
 					&cc_cooling_ops);
@@ -365,7 +365,7 @@ static int cc_init_single_cluster(struct device *dev, struct device_node *np, in
 
 	cpufreq_cpu_put(policy);
 	scnprintf(cc_cdev->cdev_name, THERMAL_NAME_LENGTH, np->name);
-	cc_cdev->cdev = devm_thermal_of_cooling_device_register(
+	cc_cdev->cdev = devm_thermal_of_child_cooling_device_register(
 					dev, np,
 					cc_cdev->cdev_name, cc_cdev,
 					&cc_cooling_ops);

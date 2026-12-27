@@ -6,12 +6,16 @@
 
 #include <linux/seq_file.h>
 #include <trace/hooks/sched.h>
+#if IS_ENABLED(CONFIG_ANDROID_BINDER_IPC)
 #include <trace/hooks/binder.h>
+#endif
 
 #include "walt.h"
 #include "trace.h"
+#if IS_ENABLED(CONFIG_ANDROID_BINDER_IPC)
 #include "drivers/android/binder_internal.h"
 #include "drivers/android/binder_trace.h"
+#endif
 
 static void create_freq_to_cost_pd(struct em_perf_domain *pd)
 {
@@ -1198,6 +1202,7 @@ walt_select_task_rq_fair(void *unused, struct task_struct *p, int prev_cpu,
 	update_instruction_data(SELECT_TASK_RQ_FAIR);
 }
 
+#if IS_ENABLED(CONFIG_ANDROID_BINDER_IPC)
 static void binder_set_priority_hook(void *data,
 				struct binder_transaction *bndrtrans, struct task_struct *task)
 {
@@ -1257,6 +1262,7 @@ static void binder_restore_priority_hook(void *data,
 		wts->boost = bndrtrans->android_vendor_data1;
 	update_instruction_data(BINDER_RESTORE_PRIORITY_HOOK);
 }
+#endif
 
 /*
  * Higher prio mvp can preempt lower prio mvp.
@@ -1480,7 +1486,7 @@ void walt_cfs_tick(struct rq *rq)
 	 * see if we can run any other task including MVP tasks.
 	 */
 	if (((skip_mvp != wrq->skip_mvp) ||
-		(wrq->mvp_tasks.next != &wts->mvp_list)) && rq->cfs.h_nr_running > 1)
+		(wrq->mvp_tasks.next != &wts->mvp_list)) && rq->cfs.h_nr_queued > 1)
 		resched_curr(rq);
 }
 
@@ -1665,8 +1671,10 @@ void walt_cfs_init(void)
 {
 	register_trace_android_rvh_select_task_rq_fair(walt_select_task_rq_fair, NULL);
 
+#if IS_ENABLED(CONFIG_ANDROID_BINDER_IPC)
 	register_trace_android_vh_binder_set_priority(binder_set_priority_hook, NULL);
 	register_trace_android_vh_binder_restore_priority(binder_restore_priority_hook, NULL);
+#endif
 
 	register_trace_android_rvh_check_preempt_wakeup_fair(walt_cfs_check_preempt_wakeup_fair,
 			NULL);

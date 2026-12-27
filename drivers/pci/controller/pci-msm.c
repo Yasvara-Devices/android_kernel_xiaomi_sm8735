@@ -14,6 +14,24 @@
 #include <linux/gpio.h>
 #include <linux/i2c.h>
 #include <linux/interconnect.h>
+
+static int msm_of_pci_parse_bus_range(struct device_node *node,
+				      struct resource *res)
+{
+	u32 bus_range[2];
+	int error;
+
+	error = of_property_read_u32_array(node, "bus-range", bus_range,
+					   ARRAY_SIZE(bus_range));
+	if (error)
+		return error;
+
+	res->name = node->name;
+	res->start = bus_range[0];
+	res->end = bus_range[1];
+	res->flags = IORESOURCE_BUS;
+	return 0;
+}
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -7074,7 +7092,7 @@ static int msm_pcie_enable_link(struct msm_pcie_dev_t *dev)
 	cfg0_ecam_base = dbi->start + SZ_1M;
 	cfg0_ecam_limit = cfg0_ecam_base + SZ_1M - 1;
 
-	if (!of_pci_parse_bus_range(dev->pdev->dev.of_node, &res))
+	if (!msm_of_pci_parse_bus_range(dev->pdev->dev.of_node, &res))
 		num_buses = res.end - res.start + 1;
 
 	PCIE_DBG(dev, "RC%d: configure ECAM for bus range:%d\n",
@@ -7445,8 +7463,10 @@ static int msm_pcie_config_device_info(struct pci_dev *pcidev, void *pdev)
 	}
 
 	if (pcie_dev->aer_enable) {
+#ifdef CONFIG_PCIEAER
 		if (pci_pcie_type(pcidev) == PCI_EXP_TYPE_ROOT_PORT)
-			pcie_dev->aer_stats = pcidev->aer_stats;
+			pcie_dev->aer_stats = (struct aer_stats *)pcidev->aer_info;
+#endif
 
 		if (msm_pcie_enable_pcie_error_reporting(pcidev))
 			PCIE_ERR(pcie_dev,
@@ -7819,18 +7839,11 @@ int msm_pcie_enumerate(u32 rc_idx)
 	 * Otherwise, follow the existing probe enumeration logic.
 	 */
 	if (dev->rtpm_enabled && dev->pdev) {
-		int put_ret;
-
 		/*
 		 * This put balances the resume_and_get taken at the top of this
-		 * function (rtpm_resumed). Use a separate local so a real failure
-		 * is logged without disturbing ret: ret must stay 0 on this success
-		 * path so the out: label does not issue a second, unbalancing put.
+		 * function (rtpm_resumed).
 		 */
-		put_ret = pm_runtime_put(&dev->pdev->dev);
-		if (put_ret < 0 && put_ret != -EBUSY)
-			PCIE_ERR(dev, "PCIe: RC%d: pm_runtime_put failed: %d\n",
-				 dev->rc_idx, put_ret);
+		pm_runtime_put(&dev->pdev->dev);
 		rtpm_resumed = false;
 	} else if (dev->boot_option & MSM_PCIE_NO_PROBE_ENUMERATION) {
 		dev_pm_syscore_device(&pcidev->dev, true);
@@ -8164,7 +8177,11 @@ static void msm_pci_dev_aer_stats_incr(struct pci_dev *pdev,
 	unsigned long status = info->status & ~info->mask;
 	int i, max = -1;
 	u64 *counter = NULL;
-	struct aer_stats *aer_stats = pdev->aer_stats;
+#ifdef CONFIG_PCIEAER
+	struct aer_stats *aer_stats = (struct aer_stats *)pdev->aer_info;
+#else
+	struct aer_stats *aer_stats = NULL;
+#endif
 
 	if (!aer_stats)
 		return;
@@ -8194,7 +8211,11 @@ static void msm_pci_dev_aer_stats_incr(struct pci_dev *pdev,
 static void msm_pci_rootport_aer_stats_incr(struct pci_dev *pdev,
 					    struct aer_err_source *e_src)
 {
-	struct aer_stats *aer_stats = pdev->aer_stats;
+#ifdef CONFIG_PCIEAER
+	struct aer_stats *aer_stats = (struct aer_stats *)pdev->aer_info;
+#else
+	struct aer_stats *aer_stats = NULL;
+#endif
 
 	if (!aer_stats)
 		return;
@@ -11664,7 +11685,7 @@ static void msm_pcie_write_sm_overrides(void)
  * offline. Must not sleep -- only atomic MMIO and pr_debug/pr_warn are
  * permitted here.
  */
-static void msm_pcie_syscore_resume(void)
+static void msm_pcie_syscore_resume(void *data)
 {
 	if (count != MAX_PCIE_SM_REGS)
 		return;
@@ -11683,8 +11704,12 @@ static void msm_pcie_syscore_resume(void)
 }
 
 /* .suspend not needed - overrides are re-applied unconditionally on resume */
-static struct syscore_ops msm_pcie_syscore_ops = {
+static const struct syscore_ops msm_pcie_syscore_ops = {
 	.resume = msm_pcie_syscore_resume,
+};
+
+static struct syscore msm_pcie_syscore = {
+	.ops = &msm_pcie_syscore_ops,
 };
 
 /*
@@ -11734,7 +11759,7 @@ static void __init msm_pcie_sm_override_init(void)
 
 	msm_pcie_write_sm_overrides();
 
-	register_syscore_ops(&msm_pcie_syscore_ops);
+	register_syscore(&msm_pcie_syscore);
 	pcie_sm_syscore_registered = true;
 }
 
@@ -11746,7 +11771,7 @@ static void __init msm_pcie_sm_override_init(void)
 static void msm_pcie_sm_override_exit(void)
 {
 	if (pcie_sm_syscore_registered) {
-		unregister_syscore_ops(&msm_pcie_syscore_ops);
+		unregister_syscore(&msm_pcie_syscore);
 		pcie_sm_syscore_registered = false;
 	}
 

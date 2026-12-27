@@ -118,9 +118,10 @@ static bool move_task(int src_cpu, int dst_cpu, cpumask_t *dst_cpu_mask_to_avoid
 		src_wrq->push_task = target_task;
 		mark_reserved(dst_cpu);
 		raw_spin_unlock_irqrestore(&src_rq->__lock, flags);
-		ret = stop_one_cpu_nowait(src_cpu,
+		stop_one_cpu_nowait(src_cpu,
 				stop_walt_lb_active_migration,
 				src_rq, &src_rq->active_balance_work);
+		ret = true;
 		if (!ret) {
 			clear_reserved(dst_cpu);
 			goto out;

@@ -5544,7 +5544,7 @@ bus_clk_deinit:
 	if (!IS_ERR(msm_host->bus_clk))
 		clk_disable_unprepare(msm_host->bus_clk);
 pltfm_free:
-	sdhci_pltfm_free(pdev);
+	/* sdhci_pltfm_init() uses devm lifetime management in Linux 7.4 */
 	return ret;
 }
 
@@ -5610,7 +5610,7 @@ skip_removing_qos:
 		sdhci_msm_bus_get_and_set_vote(host, 0);
 		sdhci_msm_bus_unregister(&pdev->dev, msm_host);
 	}
-	sdhci_pltfm_free(pdev);
+	/* sdhci_pltfm_init() uses devm lifetime management in Linux 7.4 */
 }
 
 void sdhci_msm_toggle_dat1_gpio(struct sdio_func *func)
@@ -5781,7 +5781,7 @@ static const struct dev_pm_ops sdhci_msm_pm_ops = {
 
 static struct platform_driver sdhci_msm_driver = {
 	.probe = sdhci_msm_probe,
-	.remove_new = sdhci_msm_remove,
+	.remove = sdhci_msm_remove,
 	.driver = {
 		   .name = "sdhci_msm",
 		   .probe_type = PROBE_PREFER_ASYNCHRONOUS,

@@ -1525,7 +1525,7 @@ static int adsp_attach(struct rproc *rproc)
 		read_early_boot_register(&(adsp->boot_timer));
 
 		wait_for_completion(&adsp->q6v5.subsys_booted);
-		del_timer(&adsp->boot_timer);
+		timer_delete(&adsp->boot_timer);
 
 		ret = ping_subsystem(&adsp->q6v5);
 		if (ret) {
@@ -4082,7 +4082,7 @@ MODULE_DEVICE_TABLE(of, adsp_of_match);
 
 static struct platform_driver adsp_driver = {
 	.probe = adsp_probe,
-	.remove_new = adsp_remove,
+	.remove = adsp_remove,
 	.driver = {
 		.name = "qcom_q6v5_pas",
 		.of_match_table = adsp_of_match,

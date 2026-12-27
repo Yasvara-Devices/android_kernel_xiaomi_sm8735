@@ -28,6 +28,7 @@
 #include <linux/linkage.h>
 #include <linux/uaccess.h>
 #include <linux/cleanup.h>
+#include <trace/hooks/ftrace_dump.h>
 #include <linux/vmalloc.h>
 #include <linux/ftrace.h>
 #include <linux/module.h>
@@ -9472,7 +9473,11 @@ static struct notifier_block trace_die_notifier = {
 static int trace_die_panic_handler(struct notifier_block *self,
 				unsigned long ev, void *unused)
 {
-	if (!ftrace_dump_on_oops_enabled())
+	bool ftrace_check = false;
+
+	trace_android_vh_ftrace_oops_enter(&ftrace_check);
+
+	if (!ftrace_dump_on_oops_enabled() || ftrace_check)
 		return NOTIFY_DONE;
 
 	/* The die notifier requires DIE_OOPS to trigger */
@@ -9481,6 +9486,7 @@ static int trace_die_panic_handler(struct notifier_block *self,
 
 	ftrace_dump(DUMP_PARAM);
 
+	trace_android_vh_ftrace_oops_exit(&ftrace_check);
 	return NOTIFY_DONE;
 }
 
@@ -9500,6 +9506,8 @@ static int trace_die_panic_handler(struct notifier_block *self,
 void
 trace_printk_seq(struct trace_seq *s)
 {
+	bool dump_printk = true;
+
 	/* Probably should print a warning here. */
 	if (s->seq.len >= TRACE_MAX_PRINT)
 		s->seq.len = TRACE_MAX_PRINT;
@@ -9515,7 +9523,9 @@ trace_printk_seq(struct trace_seq *s)
 	/* should be zero ended, but we are paranoid. */
 	s->buffer[s->seq.len] = 0;
 
-	printk(KERN_TRACE "%s", s->buffer);
+	trace_android_vh_ftrace_dump_buffer(s, &dump_printk);
+	if (dump_printk)
+		printk(KERN_TRACE "%s", s->buffer);
 
 	trace_seq_init(s);
 }
@@ -9597,33 +9607,40 @@ static void ftrace_dump_one(struct trace_array *tr, enum ftrace_dump_mode dump_m
 		printk("#          MAY BE MISSING FUNCTION EVENTS\n");
 	}
 
-	/*
-	 * We need to stop all tracing on all CPUS to read
-	 * the next buffer. This is a bit expensive, but is
-	 * not done often. We fill all what we can read,
-	 * and then release the locks again.
-	 */
+	{
+		bool ftrace_check = true;
 
-	while (!trace_empty(&iter)) {
+		trace_android_vh_ftrace_format_check(&ftrace_check);
 
-		if (!cnt)
-			printk(KERN_TRACE "---------------------------------\n");
+		/*
+		 * We need to stop all tracing on all CPUS to read
+		 * the next buffer. This is a bit expensive, but is
+		 * not done often. We fill all what we can read,
+		 * and then release the locks again.
+		 */
 
-		cnt++;
+		while (!trace_empty(&iter)) {
 
-		trace_iterator_reset(&iter);
-		iter.iter_flags |= TRACE_FILE_LAT_FMT;
+			if (!cnt)
+				printk(KERN_TRACE "---------------------------------\n");
 
-		if (trace_find_next_entry_inc(&iter) != NULL) {
-			int ret;
+			cnt++;
 
-			ret = print_trace_line(&iter);
-			if (ret != TRACE_TYPE_NO_CONSUME)
-				trace_consume(&iter);
+			trace_iterator_reset(&iter);
+			if (ftrace_check)
+				iter.iter_flags |= TRACE_FILE_LAT_FMT;
 
-			trace_printk_seq(&iter.seq);
+			if (trace_find_next_entry_inc(&iter) != NULL) {
+				int ret;
+
+				ret = print_trace_line(&iter);
+				if (ret != TRACE_TYPE_NO_CONSUME)
+					trace_consume(&iter);
+
+				trace_printk_seq(&iter.seq);
+			}
+			touch_nmi_watchdog();
 		}
-		touch_nmi_watchdog();
 	}
 
 	if (!cnt)

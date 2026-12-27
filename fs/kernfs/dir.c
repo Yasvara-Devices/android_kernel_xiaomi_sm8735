@@ -308,6 +308,7 @@ struct kernfs_node *kernfs_get_parent(struct kernfs_node *kn)
 
 	return parent;
 }
+EXPORT_SYMBOL_GPL(kernfs_get_parent);
 
 /*
  * kernfs_ns_id - return the namespace id for a given namespace

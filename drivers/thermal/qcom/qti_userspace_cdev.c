@@ -105,7 +105,7 @@ static int userspace_device_probe(struct platform_device *pdev)
 		strscpy(cdev_instances[idx].cdev_name, subsys_np->name,
 				THERMAL_NAME_LENGTH);
 
-		cdev_instances[idx].cdev = devm_thermal_of_cooling_device_register(
+		cdev_instances[idx].cdev = devm_thermal_of_child_cooling_device_register(
 						dev,
 						subsys_np,
 						cdev_instances[idx].cdev_name,

@@ -164,7 +164,7 @@ static bool __dynamic_pool_zone_watermark_ok(struct zone *z, unsigned int order,
 			if (mt == MIGRATE_CMA)
 				continue;
 #endif
-			if (!free_area_empty(area, mt))
+			if (!list_empty(&area->free_list[mt]))
 				return true;
 		}
 	}
@@ -580,7 +580,6 @@ static long get_pool_size_bytes(struct dma_heap *heap)
 
 static const struct dma_heap_ops system_heap_ops = {
 	.allocate = system_heap_allocate,
-	.get_pool_size = get_pool_size_bytes,
 };
 
 void qcom_system_heap_create(const char *name, const char *system_alias, bool uncached)

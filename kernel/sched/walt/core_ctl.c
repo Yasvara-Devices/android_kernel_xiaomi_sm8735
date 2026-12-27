@@ -1921,7 +1921,7 @@ static int cluster_init(const struct cpumask *mask)
 		state->cluster = cluster;
 		state->cpu = cpu;
 		state->disabled = get_cpu_device(cpu) &&
-				get_cpu_device(cpu)->offline_disabled;
+				dev_offline_disabled(get_cpu_device(cpu));
 		list_add_tail(&state->sib, &cluster->lru);
 	}
 	cluster->active_cpus = get_active_cpu_count(cluster);

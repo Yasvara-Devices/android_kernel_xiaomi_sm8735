@@ -717,7 +717,7 @@ unlock_mutex:
 	return ret;
 }
 
-#ifdef CONFIG_PROC_SYSCTL
+#ifdef CONFIG_SYSCTL
 static void sched_update_updown_migrate_values(bool up)
 {
 	int i = 0;

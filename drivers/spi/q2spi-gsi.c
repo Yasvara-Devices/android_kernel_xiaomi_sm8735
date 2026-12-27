@@ -273,7 +273,7 @@ int q2spi_geni_gsi_setup(struct q2spi_geni *q2spi)
 		return ret;
 	}
 
-	gsi->tx_c = dma_request_slave_channel(q2spi->dev, "tx");
+	gsi->tx_c = ({ struct dma_chan *__dc = dma_request_chan(q2spi->dev, "tx"); IS_ERR(__dc) ? NULL : __dc; });
 	if (IS_ERR_OR_NULL(gsi->tx_c)) {
 		Q2SPI_ERROR(q2spi, "%s Err Failed to get tx DMA ch %ld\n",
 			    __func__, PTR_ERR(gsi->tx_c));
@@ -281,7 +281,7 @@ int q2spi_geni_gsi_setup(struct q2spi_geni *q2spi)
 		return -EIO;
 	}
 	Q2SPI_DBG_2(q2spi, "%s gsi_tx_c:%p\n", __func__, gsi->tx_c);
-	gsi->rx_c = dma_request_slave_channel(q2spi->dev, "rx");
+	gsi->rx_c = ({ struct dma_chan *__dc = dma_request_chan(q2spi->dev, "rx"); IS_ERR(__dc) ? NULL : __dc; });
 	if (IS_ERR_OR_NULL(gsi->rx_c)) {
 		Q2SPI_ERROR(q2spi, "%s Err Failed to get rx DMA ch %ld\n",
 			    __func__, PTR_ERR(gsi->rx_c));

@@ -5,6 +5,7 @@
 #include <linux/iommu.h>
 #include <linux/ipc_logging.h>
 #include <linux/irqchip/chained_irq.h>
+#include <linux/irqchip/irq-msi-lib.h>
 #include <linux/irqdomain.h>
 #include <linux/msi.h>
 #include <linux/msm_pcie.h>
@@ -277,15 +278,35 @@ static int msm_msi_domain_prepare(struct irq_domain *domain, struct device *dev,
 	return 0;
 }
 
-static struct msi_domain_ops msm_msi_domain_ops = {
-	.msi_prepare = msm_msi_domain_prepare,
-};
+static bool msm_msi_init_dev_msi_info(struct device *dev,
+				      struct irq_domain *domain,
+				      struct irq_domain *real_parent,
+				      struct msi_domain_info *info)
+{
+	if (!msi_lib_init_dev_msi_info(dev, domain, real_parent, info))
+		return false;
 
-static struct msi_domain_info msm_msi_domain_info = {
-	.flags = MSI_FLAG_USE_DEF_DOM_OPS | MSI_FLAG_USE_DEF_CHIP_OPS |
-		MSI_FLAG_MULTI_PCI_MSI | MSI_FLAG_PCI_MSIX,
-	.ops = &msm_msi_domain_ops,
-	.chip = &msm_msi_irq_chip,
+	info->ops->msi_prepare = msm_msi_domain_prepare;
+	info->chip->irq_enable = msm_msi_unmask_irq;
+	info->chip->irq_disable = msm_msi_mask_irq;
+	info->chip->irq_mask = msm_msi_mask_irq;
+	info->chip->irq_unmask = msm_msi_unmask_irq;
+	return true;
+}
+
+#define MSM_MSI_FLAGS_REQUIRED	(MSI_FLAG_USE_DEF_DOM_OPS | \
+				 MSI_FLAG_USE_DEF_CHIP_OPS)
+
+#define MSM_MSI_FLAGS_SUPPORTED	(MSI_GENERIC_FLAGS_MASK | \
+				 MSI_FLAG_MULTI_PCI_MSI | \
+				 MSI_FLAG_PCI_MSIX)
+
+static const struct msi_parent_ops msm_msi_parent_ops = {
+	.required_flags		= MSM_MSI_FLAGS_REQUIRED,
+	.supported_flags	= MSM_MSI_FLAGS_SUPPORTED,
+	.bus_select_token	= DOMAIN_BUS_PCI_MSI,
+	.prefix			= "MSM-",
+	.init_dev_msi_info	= msm_msi_init_dev_msi_info,
 };
 
 static int msm_msi_irq_set_affinity(struct irq_data *data,
@@ -421,22 +442,19 @@ static const struct irq_domain_ops msi_domain_ops = {
 
 static int msm_msi_alloc_domains(struct msm_msi *msi)
 {
-	msi->inner_domain = irq_domain_add_linear(NULL, msi->nr_virqs,
-						  &msi_domain_ops, msi);
-	if (!msi->inner_domain) {
-		dev_err(msi->dev, "MSI: failed to create IRQ domain\n");
-		return -ENOMEM;
-	}
+	struct irq_domain_info info = {
+		.fwnode		= of_fwnode_handle(msi->of_node),
+		.ops		= &msi_domain_ops,
+		.size		= msi->nr_virqs,
+		.host_data	= msi,
+	};
 
-	msi->msi_domain = pci_msi_create_irq_domain(
-					of_node_to_fwnode(msi->of_node),
-					&msm_msi_domain_info,
-					msi->inner_domain);
+	msi->msi_domain = msi_create_parent_irq_domain(&info, &msm_msi_parent_ops);
 	if (!msi->msi_domain) {
 		dev_err(msi->dev, "MSI: failed to create MSI domain\n");
-		irq_domain_remove(msi->inner_domain);
 		return -ENOMEM;
 	}
+	msi->inner_domain = msi->msi_domain;
 
 	return 0;
 }
@@ -559,8 +577,14 @@ free_irqs:
 /* control access to PCIe MSI registers */
 void msm_msi_config_access(struct irq_domain *domain, bool allow)
 {
-	struct msm_msi *msi = domain->parent->host_data;
+	struct msm_msi *msi;
 	unsigned long flags;
+
+	if (!domain)
+		return;
+	msi = domain->parent ? domain->parent->host_data : domain->host_data;
+	if (!msi)
+		return;
 
 	spin_lock_irqsave(&msi->cfg_lock, flags);
 	msi->cfg_access = allow;
@@ -573,7 +597,11 @@ void msm_msi_config(struct irq_domain *domain)
 	struct msm_msi *msi;
 	int i;
 
-	msi = domain->parent->host_data;
+	if (!domain)
+		return;
+	msi = domain->parent ? domain->parent->host_data : domain->host_data;
+	if (!msi)
+		return;
 
 	/* PCIe core driver sets to false during LPM */
 	msm_msi_config_access(domain, true);
@@ -600,10 +628,12 @@ void msm_msi_unconfig(struct irq_domain *domain)
 	struct msm_msi *msi;
 	int i;
 
-	if (!domain || !domain->parent || !domain->parent->host_data)
+	if (!domain)
 		return;
 
-	msi = domain->parent->host_data;
+	msi = domain->parent ? domain->parent->host_data : domain->host_data;
+	if (!msi)
+		return;
 
 	/* Disable MSI configuration access */
 	msm_msi_config_access(domain, false);
@@ -635,10 +665,12 @@ void msm_msi_deinit(struct device *dev)
 		return;
 
 	domain = dev_get_msi_domain(dev);
-	if (!domain || !domain->parent || !domain->parent->host_data)
+	if (!domain)
 		return;
 
-	msi = domain->parent->host_data;
+	msi = domain->parent ? domain->parent->host_data : domain->host_data;
+	if (!msi)
+		return;
 	of_node = msi->of_node;
 
 	msm_msi_unconfig(msi->msi_domain);
@@ -670,10 +702,6 @@ void msm_msi_deinit(struct device *dev)
 	if (msi->msi_domain) {
 		irq_domain_remove(msi->msi_domain);
 		msi->msi_domain = NULL;
-	}
-
-	if (msi->inner_domain) {
-		irq_domain_remove(msi->inner_domain);
 		msi->inner_domain = NULL;
 	}
 
@@ -825,7 +853,8 @@ int msm_msi_init(struct device *dev)
 
 remove_domains:
 	irq_domain_remove(msi->msi_domain);
-	irq_domain_remove(msi->inner_domain);
+	msi->msi_domain = NULL;
+	msi->inner_domain = NULL;
 free_bitmap:
 	kfree(msi->bitmap);
 free_grps:

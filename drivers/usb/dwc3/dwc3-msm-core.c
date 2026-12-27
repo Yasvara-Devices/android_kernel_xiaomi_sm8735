@@ -59,6 +59,7 @@
 #include "drivers/usb/dwc3/gadget.h"
 #include "drivers/usb/dwc3/debug.h"
 #include "drivers/usb/host/xhci.h"
+#include "drivers/usb/host/xhci-port.h"
 #include "debug-ipc.h"
 
 #define NUM_LOG_PAGES   12
@@ -1202,7 +1203,7 @@ static bool dwc3_msm_is_ss_rhport_connected(struct dwc3_msm *mdwc)
 	u32 reg;
 
 	reg = dwc3_msm_read_reg(mdwc->base, USB3_HCSPARAMS1);
-	num_ports = HCS_MAX_PORTS(reg);
+	num_ports = FIELD_GET(HCS_MAX_PORTS, reg);
 
 	for (i = 0; i < num_ports; i++) {
 		reg = dwc3_msm_read_reg(mdwc->base, USB3_PORTSC(mdwc, i));
@@ -1219,7 +1220,7 @@ static bool dwc3_msm_is_host_superspeed(struct dwc3_msm *mdwc)
 	u32 reg;
 
 	reg = dwc3_msm_read_reg(mdwc->base, USB3_HCSPARAMS1);
-	num_ports = HCS_MAX_PORTS(reg);
+	num_ports = FIELD_GET(HCS_MAX_PORTS, reg);
 
 	for (i = 0; i < num_ports; i++) {
 		reg = dwc3_msm_read_reg(mdwc->base, USB3_PORTSC(mdwc, i));
@@ -1306,9 +1307,9 @@ static int dwc3_core_send_gadget_ep_cmd(struct dwc3_ep *dep, unsigned int cmd,
 			dwc3_msm_write_reg(mdwc->base, DWC3_GUSB2PHYCFG(0), reg);
 	}
 
-	dwc3_msm_ep_writel(dep->regs, DWC3_DEPCMDPAR0, params->param0);
-	dwc3_msm_ep_writel(dep->regs, DWC3_DEPCMDPAR1, params->param1);
-	dwc3_msm_ep_writel(dep->regs, DWC3_DEPCMDPAR2, params->param2);
+	dwc3_msm_write_reg(mdwc->base, DWC3_DEPCMDPAR0(dep->number), params->param0);
+	dwc3_msm_write_reg(mdwc->base, DWC3_DEPCMDPAR1(dep->number), params->param1);
+	dwc3_msm_write_reg(mdwc->base, DWC3_DEPCMDPAR2(dep->number), params->param2);
 
 	/*
 	 * Synopsys Databook 2.60a states in section 6.3.2.5.6 of that if we're
@@ -1331,9 +1332,9 @@ static int dwc3_core_send_gadget_ep_cmd(struct dwc3_ep *dep, unsigned int cmd,
 	else
 		cmd |= DWC3_DEPCMD_CMDACT;
 
-	dwc3_msm_ep_writel(dep->regs, DWC3_DEPCMD, cmd);
+	dwc3_msm_write_reg(mdwc->base, DWC3_DEPCMD(dep->number), cmd);
 	do {
-		reg = dwc3_msm_ep_readl(dep->regs, DWC3_DEPCMD);
+		reg = dwc3_msm_read_reg(mdwc->base, DWC3_DEPCMD(dep->number));
 		if (!(reg & DWC3_DEPCMD_CMDACT)) {
 			cmd_status = DWC3_DEPCMD_STATUS(reg);
 
@@ -1385,7 +1386,7 @@ static int dwc3_core_send_gadget_ep_cmd(struct dwc3_ep *dep, unsigned int cmd,
 		if (ret != -ETIMEDOUT) {
 			u32 res_id;
 
-			res_id = dwc3_msm_ep_readl(dep->regs, DWC3_DEPCMD);
+			res_id = dwc3_msm_read_reg(mdwc->base, DWC3_DEPCMD(dep->number));
 			dep->resource_index = DWC3_DEPCMD_GET_RSC_IDX(res_id);
 		}
 	}
@@ -2118,7 +2119,7 @@ static void gsi_get_channel_info(struct usb_ep *ep,
 
 	/* Provide physical USB addresses for DEPCMD and GEVENTCNT registers */
 	ch_info->depcmd_low_addr = (u32)(mdwc->reg_phys +
-				DWC3_DEP_BASE(dep->number) + DWC3_DEPCMD);
+				DWC3_DEPCMD(dep->number));
 
 	ch_info->depcmd_hi_addr = 0;
 
@@ -3957,7 +3958,7 @@ static void dwc3_set_phy_speed_flags(struct dwc3_msm *mdwc)
 	mdwc->phy_flags &= ~(PHY_HSFS_MODE | PHY_LS_MODE);
 	if (mdwc->in_host_mode) {
 		reg = dwc3_msm_read_reg(mdwc->base, USB3_HCSPARAMS1);
-		num_ports = HCS_MAX_PORTS(reg);
+		num_ports = FIELD_GET(HCS_MAX_PORTS, reg);
 		for (i = 0; i < num_ports; i++) {
 			reg = dwc3_msm_read_reg(mdwc->base, USB3_PORTSC(mdwc, i));
 			if (reg & PORT_CONNECT) {

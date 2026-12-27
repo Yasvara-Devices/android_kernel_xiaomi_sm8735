@@ -3029,7 +3029,7 @@ static int qcom_scm_query_wq_queue_info(struct qcom_scm *scm)
 		return ret;
 	parent_irq_node = of_irq_find_parent(__scm->dev->of_node);
 
-	fwspec.fwnode = of_node_to_fwnode(parent_irq_node);
+	fwspec.fwnode = of_fwnode_handle(parent_irq_node);
 
 	scm->waitq.irq = irq_create_fwspec_mapping(&fwspec);
 

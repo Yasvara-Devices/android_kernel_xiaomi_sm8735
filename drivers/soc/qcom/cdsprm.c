@@ -1904,7 +1904,7 @@ static int cdsp_rm_driver_probe(struct platform_device *pdev)
 				&cooling_cells);
 
 	if (cooling_cells && IS_ENABLED(CONFIG_THERMAL)) {
-		tcdev = thermal_of_cooling_device_register(dev->of_node,
+		tcdev = thermal_of_cooling_device_register(dev->of_node, 0,
 							"cdsp", NULL,
 							&cdsp_cooling_ops);
 
@@ -2079,7 +2079,7 @@ static int hvx_rm_driver_probe(struct platform_device *pdev)
 				&cooling_cells);
 
 	if (cooling_cells && IS_ENABLED(CONFIG_THERMAL)) {
-		tcdev = thermal_of_cooling_device_register(dev->of_node,
+		tcdev = thermal_of_cooling_device_register(dev->of_node, 0,
 							"hvx", NULL,
 							&hvx_cooling_ops);
 		if (IS_ERR(tcdev)) {

@@ -2146,11 +2146,7 @@ static int geni_i3c_do_setdasa(struct geni_i3c_dev *gi3c)
 	geni_i3c_bus_set_addr_slot_status(&master->bus, skip_entdaa_assigned_addr,
 					  I3C_ADDR_SLOT_FREE);
 
-	ret = i3c_master_add_i3c_dev_locked(master, skip_entdaa_assigned_addr);
-	if (ret) {
-		I3C_LOG_ERR(gi3c->ipcl, true, gi3c->se.dev, "adding i3c dev failed %d\n", ret);
-		return ret;
-	}
+	i3c_master_add_i3c_dev_locked(master, skip_entdaa_assigned_addr);
 
 	return 0;
 }
@@ -2613,7 +2609,7 @@ static void i3c_geni_runtime_put_mutex_unlock(struct geni_i3c_dev *gi3c)
  */
 static int
 i3c_geni_gsi_multi_write(struct geni_i3c_dev *gi3c, struct geni_i3c_xfer_params *xfer,
-			 struct i3c_priv_xfer *priv_xfers)
+			 struct i3c_xfer *priv_xfers)
 {
 	struct gsi_tre_queue *tx_tre_q = &gi3c->gsi.tx.tre_queue;
 	int xfer_tx_idx = xfer->tx_idx % GSI_MAX_NUM_TRE_MSGS;
@@ -2681,7 +2677,7 @@ i3c_geni_execute_write_command(struct geni_i3c_dev *gi3c, struct geni_i3c_xfer_p
  * Return: 0 on success, error code on failure
  */
 static int
-geni_i3c_master_gsi_priv_xfers(struct geni_i3c_dev *gi3c, struct i3c_priv_xfer *xfers,
+geni_i3c_master_gsi_priv_xfers(struct geni_i3c_dev *gi3c, struct i3c_xfer *xfers,
 			       u8 dyn_addr, int num_xfers)
 {
 	struct gsi_tre_queue *tx_tre_q = &gi3c->gsi.tx.tre_queue;
@@ -2779,7 +2775,7 @@ geni_i3c_master_gsi_priv_xfers(struct geni_i3c_dev *gi3c, struct i3c_priv_xfer *
  * Return: 0 on success, error code on failure
  */
 static int
-geni_i3c_master_fifo_dma_priv_xfers(struct geni_i3c_dev *gi3c, struct i3c_priv_xfer *xfers,
+geni_i3c_master_fifo_dma_priv_xfers(struct geni_i3c_dev *gi3c, struct i3c_xfer *xfers,
 				    u8 dyn_addr, int num_xfers)
 {
 	struct geni_i3c_xfer_params xfer;
@@ -2826,7 +2822,8 @@ geni_i3c_master_fifo_dma_priv_xfers(struct geni_i3c_dev *gi3c, struct i3c_priv_x
  * Return: 0 on success, error code on failure
  */
 static int
-geni_i3c_master_priv_xfers(struct i3c_dev_desc *dev, struct i3c_priv_xfer *xfers, int num_xfers)
+geni_i3c_master_priv_xfers(struct i3c_dev_desc *dev, struct i3c_xfer *xfers, int num_xfers,
+			   enum i3c_xfer_mode mode)
 {
 	struct i3c_master_controller *m = i3c_dev_get_master(dev);
 	struct geni_i3c_dev *gi3c = to_geni_i3c_master(m);
@@ -2894,7 +2891,7 @@ geni_i3c_master_priv_xfers(struct i3c_dev_desc *dev, struct i3c_priv_xfer *xfers
  *
  * Return: 0 on success, error code on failure
  */
-static int geni_i3c_master_i2c_xfers(struct i2c_dev_desc *dev, const struct i2c_msg *msgs, int num)
+static int geni_i3c_master_i2c_xfers(struct i2c_dev_desc *dev, struct i2c_msg *msgs, int num)
 {
 	struct i3c_master_controller *m = i2c_dev_get_master(dev);
 	struct geni_i3c_dev *gi3c = to_geni_i3c_master(m);
@@ -4131,7 +4128,7 @@ static const struct i3c_master_controller_ops geni_i3c_master_ops = {
 	.detach_i2c_dev = geni_i3c_master_detach_i2c_dev,
 	.supports_ccc_cmd = geni_i3c_master_supports_ccc_cmd,
 	.send_ccc_cmd = geni_i3c_master_send_ccc_cmd,
-	.priv_xfers = geni_i3c_master_priv_xfers,
+	.i3c_xfers = geni_i3c_master_priv_xfers,
 	.i2c_xfers = geni_i3c_master_i2c_xfers,
 	.enable_ibi = geni_i3c_master_enable_ibi,
 	.disable_ibi = geni_i3c_master_disable_ibi,

@@ -85,6 +85,19 @@ static void devm_gpio_release(void *gpio)
  * Returns:
  * 0 on success, or negative errno on failure.
  */
+int devm_gpio_request(struct device *dev, unsigned gpio, const char *label)
+{
+	int rc;
+
+	rc = gpio_request(gpio, label);
+	if (rc)
+		return rc;
+
+	return devm_add_action_or_reset(dev, devm_gpio_release,
+					(void *)(unsigned long)gpio);
+}
+EXPORT_SYMBOL_GPL(devm_gpio_request);
+
 int devm_gpio_request_one(struct device *dev, unsigned gpio,
 			  unsigned long flags, const char *label)
 {

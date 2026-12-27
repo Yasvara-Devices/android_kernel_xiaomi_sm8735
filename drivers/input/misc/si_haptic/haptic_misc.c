@@ -35,7 +35,7 @@
 #include <sound/soc.h>
 #include <linux/errno.h>
 #include <linux/mman.h>
-#include <linux/page_size_compat.h>
+#include <linux/mm.h>
 
 #include "haptic.h"
 #include "haptic_mid.h"

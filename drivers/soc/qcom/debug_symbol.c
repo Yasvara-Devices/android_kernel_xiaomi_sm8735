@@ -91,7 +91,7 @@ bool debug_symbol_available(void)
 						__phys_to_kimg(kinfo->_names_pa);
 		debug_symbol.num_syms = kinfo->num_syms;
 		debug_symbol.relative_base =
-						__phys_to_kimg(kinfo->_relative_pa);
+						__phys_to_kimg(kinfo->_text_pa);
 		debug_symbol.token_table = (char *)
 						__phys_to_kimg(kinfo->_token_table_pa);
 		debug_symbol.token_index = (u16 *)

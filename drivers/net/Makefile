@@ -88,11 +88,4 @@ obj-$(CONFIG_NETDEVSIM) += netdevsim/
 obj-$(CONFIG_NET_FAILOVER) += net_failover.o
 
 # --- KP 5.0 soc-repo additions ---
-obj-y += ethernet/stmicro/stmmac/
 obj-y += mdio_fe/
-obj-y += phy/aquantia/
-obj-y += phy/qcom/
-obj-$(CONFIG_DP83867_PHY) += phy/dp83867.o
-obj-$(CONFIG_FAILOVER) += failover.o
-failover-objs += ../../net/core/failover.o
-virtio_net-objs += virtio_net_fixed.o

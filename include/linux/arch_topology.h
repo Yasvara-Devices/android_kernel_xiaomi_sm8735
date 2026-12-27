@@ -111,4 +111,6 @@ static inline bool topology_core_has_smt(int cpu) { return false; }
 
 #endif /* CONFIG_GENERIC_ARCH_TOPOLOGY */
 
+extern bool topology_update_done;
+
 #endif /* _LINUX_ARCH_TOPOLOGY_H_ */

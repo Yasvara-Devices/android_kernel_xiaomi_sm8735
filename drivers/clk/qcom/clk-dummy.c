@@ -31,10 +31,10 @@ static int dummy_clk_set_rate(struct clk_hw *hw, unsigned long rate,
 	return 0;
 }
 
-static long dummy_clk_round_rate(struct clk_hw *hw, unsigned long rate,
-				  unsigned long *parent_rate)
+static int dummy_clk_determine_rate(struct clk_hw *hw,
+				    struct clk_rate_request *req)
 {
-	return rate;
+	return 0;
 }
 
 static unsigned long dummy_clk_recalc_rate(struct clk_hw *hw,
@@ -50,7 +50,7 @@ static unsigned long dummy_clk_recalc_rate(struct clk_hw *hw,
 
 const struct clk_ops clk_dummy_ops = {
 	.set_rate = dummy_clk_set_rate,
-	.round_rate = dummy_clk_round_rate,
+	.determine_rate = dummy_clk_determine_rate,
 	.recalc_rate = dummy_clk_recalc_rate,
 	.debug_init = clk_debug_measure_add,
 };

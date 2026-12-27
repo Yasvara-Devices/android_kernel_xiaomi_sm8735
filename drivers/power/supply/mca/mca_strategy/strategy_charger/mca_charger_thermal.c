@@ -1384,7 +1384,7 @@ static int mca_charger_thermal_probe(struct platform_device *pdev)
 		schedule_delayed_work(&info->init_voter_work,
 				      msecs_to_jiffies(1000));
 
-	info->tcd = devm_thermal_of_cooling_device_register(
+	info->tcd = devm_thermal_of_child_cooling_device_register(
 		info->dev, info->dev->of_node, "battery", info,
 		&g_mca_charger_tcd_ops);
 	if (IS_ERR_OR_NULL(info->tcd)) {

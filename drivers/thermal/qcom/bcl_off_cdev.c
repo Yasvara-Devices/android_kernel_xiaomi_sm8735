@@ -111,7 +111,7 @@ static int bcl_off_probe(struct platform_device *pdev)
 	bcl_ctl_reg = be32_to_cpu(*addr) + BCL_EN_CTL;
 	bcl_off_cdev->bcl_ctl_addr = bcl_ctl_reg;
 	bcl_off_cdev->cdev = thermal_of_cooling_device_register(
-					dn,
+					dn, 0,
 					cdev_name,
 					bcl_off_cdev,
 					&bcl_off_cooling_ops);

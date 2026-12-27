@@ -15,6 +15,18 @@ struct folio;
 DECLARE_RESTRICTED_HOOK(android_rvh_shmem_get_folio,
 			TP_PROTO(struct shmem_inode_info *info, struct folio **folio, int order),
 			TP_ARGS(info, folio, order), 3);
+
+DECLARE_RESTRICTED_HOOK(android_rvh_bitmap_find_best_next_area,
+			TP_PROTO(unsigned long *bitmap,
+				 unsigned long bitmap_maxno,
+				 unsigned long start,
+				 unsigned int bitmap_count,
+				 unsigned long mask,
+				 unsigned long offset,
+				 unsigned long *bitmap_no,
+				 bool status),
+			TP_ARGS(bitmap, bitmap_maxno, start, bitmap_count, mask,
+				offset, bitmap_no, status), 1);
 /*
 
 DECLARE_RESTRICTED_HOOK(android_rvh_set_skip_swapcache_flags,

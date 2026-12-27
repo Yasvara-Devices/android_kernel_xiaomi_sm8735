@@ -12,6 +12,7 @@
 #include <linux/security.h>
 #include <linux/fs_struct.h>
 #include <linux/sched/task.h>
+#include <linux/yasvara_hide.h>
 
 #include "proc/internal.h" /* only for get_proc_task() in ->open() */
 
@@ -98,13 +99,62 @@ static void show_type(struct seq_file *m, struct super_block *sb)
 	}
 }
 
+static noinline bool yasvara_eval_mount(struct seq_file *m, struct vfsmount *mnt,
+					bool *force_ro)
+{
+	struct proc_mounts *p = m->private;
+	struct mount *r = real_mount(mnt);
+	struct path mnt_path = { .dentry = mnt->mnt_root, .mnt = mnt };
+	struct super_block *sb = mnt->mnt_sb;
+	const char *fstype = (sb && sb->s_type) ? sb->s_type->name : NULL;
+	const char *devname = r->mnt_devname;
+	char buf[512];
+	char *res;
+	bool is_sys = false;
+
+	*force_ro = false;
+	if (!yasvara_hide_mounts_on() || !yasvara_is_app_uid())
+		return false;
+
+	if (READ_ONCE(r->yasvara_hidden))
+		return true;
+
+	if (yasvara_should_hide_mount_parts(fstype, NULL, NULL, devname) ||
+	    yasvara_is_forbidden_mount_str_n(mnt->mnt_root->d_name.name, NAME_MAX + 1) ||
+	    (r->mnt_mountpoint &&
+	     yasvara_is_forbidden_mount_str_n(r->mnt_mountpoint->d_name.name,
+					      NAME_MAX + 1)))
+		return true;
+
+	res = __d_path(&mnt_path, &p->root, buf, sizeof(buf));
+	if (!res)
+		return false;
+	if (!IS_ERR(res)) {
+		if (yasvara_should_hide_mount_parts(fstype, NULL, res, NULL))
+			return true;
+		is_sys = yasvara_is_system_mount_path(res);
+	}
+
+	res = dentry_path_raw(mnt->mnt_root, buf, sizeof(buf));
+	if (!IS_ERR(res) &&
+	    yasvara_should_hide_mount_parts(NULL, res, NULL, NULL))
+		return true;
+
+	*force_ro = is_sys;
+	return false;
+}
+
 static int show_vfsmnt(struct seq_file *m, struct vfsmount *mnt)
 {
 	struct proc_mounts *p = m->private;
 	struct mount *r = real_mount(mnt);
 	struct path mnt_path = { .dentry = mnt->mnt_root, .mnt = mnt };
 	struct super_block *sb = mnt_path.dentry->d_sb;
+	bool force_ro;
 	int err;
+
+	if (yasvara_eval_mount(m, mnt, &force_ro))
+		return 0;
 
 	if (sb->s_op->show_devname) {
 		err = sb->s_op->show_devname(m, mnt_path.dentry);
@@ -120,7 +170,7 @@ static int show_vfsmnt(struct seq_file *m, struct vfsmount *mnt)
 		goto out;
 	seq_putc(m, ' ');
 	show_type(m, sb);
-	seq_puts(m, __mnt_is_readonly(mnt) ? " ro" : " rw");
+	seq_puts(m, (__mnt_is_readonly(mnt) || force_ro) ? " ro" : " rw");
 	err = show_sb_opts(m, sb);
 	if (err)
 		goto out;
@@ -132,16 +182,46 @@ out:
 	return err;
 }
 
+static inline int yasvara_remap_gid(const struct proc_mounts *p, int gid)
+{
+	unsigned int lo = 0, hi = p->yasvara_nr_gids;
+
+	if (likely(!p->yasvara_gids) || gid <= 0)
+		return gid;
+	while (lo < hi) {
+		unsigned int mid = lo + ((hi - lo) >> 1);
+		int v = p->yasvara_gids[mid];
+
+		if (v == gid)
+			return (int)(mid + 1);
+		if (v < gid)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return gid;
+}
+
 static int show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
 {
 	struct proc_mounts *p = m->private;
 	struct mount *r = real_mount(mnt);
 	struct super_block *sb = mnt->mnt_sb;
 	struct path mnt_path = { .dentry = mnt->mnt_root, .mnt = mnt };
+	bool force_ro;
 	int err;
 
-	seq_printf(m, "%i %i %u:%u ", r->mnt_id, r->mnt_parent->mnt_id,
-		   MAJOR(sb->s_dev), MINOR(sb->s_dev));
+	if (yasvara_eval_mount(m, mnt, &force_ro))
+		return 0;
+
+	{
+		int parent_id = r->mnt_parent->mnt_id;
+
+		if (unlikely(yasvara_hide_mounts_on() && yasvara_is_app_uid()))
+			yasvara_resolve_visible_parent(mnt, &parent_id, NULL);
+		seq_printf(m, "%i %i %u:%u ", r->mnt_id, parent_id,
+			   MAJOR(sb->s_dev), MINOR(sb->s_dev));
+	}
 	err = show_path(m, mnt->mnt_root);
 	if (err)
 		goto out;
@@ -152,18 +232,18 @@ static int show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
 	if (err)
 		goto out;
 
-	seq_puts(m, mnt->mnt_flags & MNT_READONLY ? " ro" : " rw");
+	seq_puts(m, (force_ro || (mnt->mnt_flags & MNT_READONLY)) ? " ro" : " rw");
 	show_vfsmnt_opts(m, mnt);
 
 	/* Tagged fields ("foo:X" or "bar") */
 	if (IS_MNT_SHARED(r))
-		seq_printf(m, " shared:%i", r->mnt_group_id);
+		seq_printf(m, " shared:%i", yasvara_remap_gid(p, r->mnt_group_id));
 	if (IS_MNT_SLAVE(r)) {
 		int master = r->mnt_master->mnt_group_id;
 		int dom = get_dominating_id(r, &p->root);
-		seq_printf(m, " master:%i", master);
+		seq_printf(m, " master:%i", yasvara_remap_gid(p, master));
 		if (dom && dom != master)
-			seq_printf(m, " propagate_from:%i", dom);
+			seq_printf(m, " propagate_from:%i", yasvara_remap_gid(p, dom));
 	}
 	if (IS_MNT_UNBINDABLE(r))
 		seq_puts(m, " unbindable");
@@ -179,7 +259,7 @@ static int show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
 	} else {
 		mangle(m, r->mnt_devname);
 	}
-	seq_puts(m, sb_rdonly(sb) ? " ro" : " rw");
+	seq_puts(m, (force_ro || sb_rdonly(sb)) ? " ro" : " rw");
 	err = show_sb_opts(m, sb);
 	if (err)
 		goto out;
@@ -196,7 +276,11 @@ static int show_vfsstat(struct seq_file *m, struct vfsmount *mnt)
 	struct mount *r = real_mount(mnt);
 	struct path mnt_path = { .dentry = mnt->mnt_root, .mnt = mnt };
 	struct super_block *sb = mnt_path.dentry->d_sb;
+	bool force_ro;
 	int err;
+
+	if (yasvara_eval_mount(m, mnt, &force_ro))
+		return 0;
 
 	/* device */
 	seq_puts(m, "device ");
@@ -275,6 +359,11 @@ static int mounts_open_common(struct inode *inode, struct file *file,
 	p->ns = ns;
 	p->root = root;
 	p->show = show;
+	p->yasvara_gids = NULL;
+	p->yasvara_nr_gids = 0;
+	if (show == show_mountinfo && unlikely(yasvara_hide_mounts_on()) &&
+	    yasvara_is_app_uid())
+		yasvara_build_visible_gids(ns, &p->yasvara_gids, &p->yasvara_nr_gids);
 
 	return 0;
 
@@ -290,6 +379,7 @@ static int mounts_release(struct inode *inode, struct file *file)
 {
 	struct seq_file *m = file->private_data;
 	struct proc_mounts *p = m->private;
+	kfree(p->yasvara_gids);
 	path_put(&p->root);
 	put_mnt_ns(p->ns);
 	return seq_release_private(inode, file);

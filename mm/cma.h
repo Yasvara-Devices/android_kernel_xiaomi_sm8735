@@ -7,6 +7,7 @@
 #include <linux/list.h>
 #include <linux/mutex.h>
 #include <linux/spinlock.h>
+#include <linux/android_vendor.h>
 
 #ifdef CONFIG_CMA_DEBUGFS
 #include <linux/debugfs.h>
@@ -73,6 +74,7 @@ struct cma {
 	unsigned long flags;
 	/* NUMA node (NUMA_NO_NODE if unspecified) */
 	int nid;
+	ANDROID_VENDOR_DATA(1);
 };
 
 enum cma_flags {

@@ -137,6 +137,7 @@ DEFINE_PER_CPU(struct rnd_state, sched_rnd_state);
 
 #ifdef CONFIG_SCHED_PROXY_EXEC
 DEFINE_STATIC_KEY_TRUE(__sched_proxy_exec);
+EXPORT_SYMBOL_GPL(__sched_proxy_exec);
 static int __init setup_proxy_exec(char *str)
 {
 	bool proxy_enable = true;
@@ -5452,6 +5453,21 @@ void __balance_callbacks(struct rq *rq, struct rq_flags *rf)
 	if (rf)
 		rq_repin_lock(rq, rf);
 }
+EXPORT_SYMBOL_GPL(__balance_callbacks);
+
+struct task_struct *sched_pick_task(struct rq *rq, struct rq_flags *rf)
+{
+	const struct sched_class *class;
+
+	for_each_active_class(class) {
+		struct task_struct *p = class->pick_task(rq, rf);
+
+		if (p && p != RETRY_TASK)
+			return p;
+	}
+	return NULL;
+}
+EXPORT_SYMBOL_GPL(sched_pick_task);
 
 void balance_callbacks(struct rq *rq, struct balance_callback *head)
 {
@@ -9797,6 +9813,7 @@ static void cpu_cgroup_css_free(struct cgroup_subsys_state *css)
 	 * Relies on the RCU grace period between css_released() and this.
 	 */
 	sched_unregister_group(tg);
+	trace_android_vh_cpu_cgroup_css_free(css);
 }
 
 static int cpu_cgroup_can_attach(struct cgroup_taskset *tset)

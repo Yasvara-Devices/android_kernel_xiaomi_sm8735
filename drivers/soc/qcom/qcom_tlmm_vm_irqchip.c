@@ -39,7 +39,7 @@ static const struct irq_domain_ops qcom_tlmm_vm_irqchip_domain_ops = {
 static int qcom_tlmm_vm_irqchip_probe(struct platform_device *pdev)
 {
 
-	qcom_tlmm_vm_irqchip_data.domain = irq_domain_add_linear(pdev->dev.of_node, TLMM_VM_NUM_IRQ,
+	qcom_tlmm_vm_irqchip_data.domain = irq_domain_create_linear(of_fwnode_handle(pdev->dev.of_node), TLMM_VM_NUM_IRQ,
 						&qcom_tlmm_vm_irqchip_domain_ops,
 						NULL);
 	if (!qcom_tlmm_vm_irqchip_data.domain)

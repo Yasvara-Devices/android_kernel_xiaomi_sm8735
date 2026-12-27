@@ -186,7 +186,7 @@ struct walt_task_struct {
 
 #define wts_to_ts(wts) ({ \
 		void *__mptr = (void *)(wts); \
-		(u64 *)wts == &vendor_data_pad[0] ? &init_task :\
+		__mptr == android_task_vendor_data(&init_task) ? &init_task : \
 		((struct task_struct *)(__mptr - \
 			sizeof(struct task_struct))); })
 

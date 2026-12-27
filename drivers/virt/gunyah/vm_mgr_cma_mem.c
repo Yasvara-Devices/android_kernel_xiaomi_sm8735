@@ -107,7 +107,7 @@ static int gunyah_cma_mmap(struct file *file, struct vm_area_struct *vma)
 	}
 
 	for (i = 0; i < nr_pages; i++)
-		pages[i] = nth_page(cma->page, i);
+		pages[i] = ((cma->page) + (i));
 
 	ret =  vm_map_pages_zero(vma, pages, nr_pages);
 	if (ret)
@@ -181,7 +181,7 @@ int gunyah_cma_share_parcel(struct gunyah_vm *ghvm, struct gunyah_vm_parcel *vm_
 
 	parcel->mem_entries[0].size = cpu_to_le64(*nr << PAGE_SHIFT);
 	parcel->mem_entries[0].phys_addr =
-		cpu_to_le64(page_to_phys(nth_page(cma->page, page_offset)));
+		cpu_to_le64(page_to_phys(((cma->page) + (page_offset))));
 
 	ret = gunyah_rm_mem_share(ghvm->rm, parcel);
 	if (ret)
@@ -462,7 +462,7 @@ static const struct of_device_id gunyah_cma_match_table[] = {
 
 static struct platform_driver gunyah_cma_driver = {
 	.probe = gunyah_cma_probe,
-	.remove_new = gunyah_cma_remove,
+	.remove = gunyah_cma_remove,
 	.driver = {
 		.name = "gunyah_cma_vm_mem_driver",
 		.of_match_table = gunyah_cma_match_table,

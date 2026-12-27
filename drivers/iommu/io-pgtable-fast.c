@@ -507,7 +507,10 @@ av8l_fast_prepopulate_pgtables(struct av8l_fast_io_pgtable *data,
 	if (!pages)
 		return -ENOMEM;
 
-	page = __iommu_alloc_pages((GFP_KERNEL | __GFP_ZERO), 0);
+	{
+		void *__v = iommu_alloc_pages_node_sz(NUMA_NO_NODE, GFP_KERNEL | __GFP_ZERO, PAGE_SIZE);
+		page = __v ? virt_to_page(__v) : NULL;
+	}
 	if (!page)
 		goto err_free_pages_arr;
 	pages[pg++] = page;
@@ -521,7 +524,10 @@ av8l_fast_prepopulate_pgtables(struct av8l_fast_io_pgtable *data,
 			++i, pud = pud_next(pud, end)) {
 		av8l_fast_iopte pte, *ptep;
 
-		page = __iommu_alloc_pages((GFP_KERNEL | __GFP_ZERO), 0);
+		{
+			void *__v = iommu_alloc_pages_node_sz(NUMA_NO_NODE, GFP_KERNEL | __GFP_ZERO, PAGE_SIZE);
+			page = __v ? virt_to_page(__v) : NULL;
+		}
 		if (!page)
 			goto err_free_pages;
 		pages[pg++] = page;
@@ -545,7 +551,10 @@ av8l_fast_prepopulate_pgtables(struct av8l_fast_io_pgtable *data,
 			av8l_fast_iopte pte, *pudp;
 			void *addr;
 
-			page = __iommu_alloc_pages((GFP_KERNEL | __GFP_ZERO), 0);
+			{
+				void *__v = iommu_alloc_pages_node_sz(NUMA_NO_NODE, GFP_KERNEL | __GFP_ZERO, PAGE_SIZE);
+				page = __v ? virt_to_page(__v) : NULL;
+			}
 			if (!page)
 				goto err_free_pages;
 			pages[pg++] = page;
@@ -579,7 +588,7 @@ av8l_fast_prepopulate_pgtables(struct av8l_fast_io_pgtable *data,
 
 err_free_pages:
 	for (i = 0; i < pg; ++i)
-		__iommu_free_pages(pages[i], 0);
+		iommu_free_pages(page_address(pages[i]));
 err_free_pages_arr:
 	kvfree(pages);
 	return -ENOMEM;
@@ -678,7 +687,7 @@ static void av8l_fast_free_pgtable(struct io_pgtable *iop)
 
 	vunmap(data->pmds);
 	for (i = 0; i < data->nr_pages; ++i)
-		__iommu_free_pages(data->pages[i], 0);
+		iommu_free_pages(page_address(data->pages[i]));
 	kvfree(data->pages);
 	kfree(data);
 }

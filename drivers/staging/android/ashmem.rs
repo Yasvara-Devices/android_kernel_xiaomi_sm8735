@@ -117,13 +117,16 @@ impl kernel::Module for AshmemModule {
 
         ashmem_range::set_shrinker_enabled(true)?;
 
+        // SAFETY: The registration is owned by `AshmemModule` and dropped on unload.
         let ashmem_miscdevice_registration = KBox::pin_init(
-            MiscDeviceRegistration::register(
-                MiscDeviceOptions {
-                    name: c_str!("ashmem"),
-                },
-                Ok(AshmemMisc),
-            ),
+            unsafe {
+                MiscDeviceRegistration::register(
+                    MiscDeviceOptions {
+                        name: c_str!("ashmem"),
+                    },
+                    Ok(AshmemMisc),
+                )
+            },
             GFP_KERNEL,
         )?;
         let ashmem_miscdevice_ptr = ashmem_miscdevice_registration.as_raw();

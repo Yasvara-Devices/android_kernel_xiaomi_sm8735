@@ -22,7 +22,7 @@
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <soc/qcom/minidump.h>
 #include <soc/qcom/watchdog.h>
-#include <soc/qcom/qcom_sdei.h>
+#include <linux/soc/qcom/qcom_sdei.h>
 #include <linux/cpumask.h>
 #include <linux/cpu_pm.h>
 #include <uapi/linux/sched/types.h>
@@ -52,25 +52,21 @@ static void qcom_wdt_dump_cpu_alive_mask(struct msm_watchdog_data *wdog_dd)
 }
 
 #ifdef CONFIG_QCOM_IRQ_STAT
+#define QCOM_WDT_MAX_IRQ_STAT 2048
+static unsigned int wdt_irq_count[QCOM_WDT_MAX_IRQ_STAT];
+
 static void record_irq_count(void)
 {
-	int irq, ipi_nr;
-	unsigned int count;
-	struct irq_desc *desc;
-
-	ipi_nr = nr_ipi_get();
+	int irq;
 
 	rcu_read_lock();
 	for_each_irq_nr(irq) {
-		if (irq <= ipi_nr)
+		if (irq >= QCOM_WDT_MAX_IRQ_STAT)
+			break;
+		if (!irq_to_desc(irq))
 			continue;
 
-		desc = irq_to_desc(irq);
-		if (!desc)
-			continue;
-
-		count = kstat_irqs_usr(irq);
-		desc->android_vendor_data1 = count;
+		wdt_irq_count[irq] = kstat_irqs_usr(irq);
 	}
 	rcu_read_unlock();
 }
@@ -83,27 +79,26 @@ struct irq_info {
 
 static void compute_irq_count(void)
 {
-	int i, irq, ipi_nr;
+	int i, irq;
 	unsigned int count, diff;
 	struct irq_desc *desc;
 	unsigned long time_diff;
 	struct irq_info irq_info_list[NR_TOP_HITTERS];
 	unsigned int list_min_cnt = 0, list_min_pos = 0;
 
-	ipi_nr = nr_ipi_get();
+	memset(irq_info_list, 0, sizeof(irq_info_list));
 	time_diff = (sched_clock() - wdog_data->last_pet) / 1000000;
 
 	rcu_read_lock();
 	for_each_irq_nr(irq) {
-		if (irq <= ipi_nr)
-			continue;
-
+		if (irq >= QCOM_WDT_MAX_IRQ_STAT)
+			break;
 		desc = irq_to_desc(irq);
 		if (!desc)
 			continue;
 
 		count = kstat_irqs_usr(irq);
-		diff = count - desc->android_vendor_data1;
+		diff = count - wdt_irq_count[irq];
 
 		if (diff > list_min_cnt) {
 			irq_info_list[list_min_pos].count = diff;
@@ -178,13 +173,13 @@ int qcom_wdt_pet_suspend(struct device *dev)
 		return 0;
 
 	if (wdog_data->user_pet_enabled)
-		del_timer_sync(&wdog_data->user_pet_timer);
+		timer_delete_sync(&wdog_data->user_pet_timer);
 
 	spin_lock(&wdog_data->freeze_lock);
 	wdog_data->freeze_in_progress = true;
 	spin_unlock(&wdog_data->freeze_lock);
 	wdog_data->ops->reset_wdt(wdog_data);
-	del_timer_sync(&wdog_data->pet_timer);
+	timer_delete_sync(&wdog_data->pet_timer);
 	if (wdog_data->wakeup_irq_enable) {
 		if (wdog_data->hibernate || (pm_suspend_target_state == PM_SUSPEND_MEM) ||
 				(pm_suspend_target_state == PM_SUSPEND_TO_IDLE)) {
@@ -331,9 +326,9 @@ static void qcom_wdt_disable(struct msm_watchdog_data *wdog_dd)
 						&wdog_dd->panic_blk);
 	qcom_wdt_unregister_die_notifier(wdog_dd);
 	unregister_restart_handler(&wdog_dd->restart_blk);
-	del_timer_sync(&wdog_dd->pet_timer);
+	timer_delete_sync(&wdog_dd->pet_timer);
 	if (wdog_dd->user_pet_enabled)
-		del_timer_sync(&wdog_dd->user_pet_timer);
+		timer_delete_sync(&wdog_dd->user_pet_timer);
 	wdog_dd->ops->disable_wdt(wdog_dd);
 	dev_err(wdog_dd->dev, "QCOM Apps Watchdog deactivated\n");
 }
@@ -450,7 +445,7 @@ static ssize_t qcom_wdt_user_pet_enabled_set(struct device *dev,
 	if (wdog_dd->user_pet_enabled)
 		mod_timer(&wdog_dd->user_pet_timer, jiffies + delay_time);
 	else if (already_enabled)
-		del_timer_sync(&wdog_dd->user_pet_timer);
+		timer_delete_sync(&wdog_dd->user_pet_timer);
 
 	__qcom_wdt_user_pet(wdog_dd);
 
@@ -540,7 +535,7 @@ static void qcom_wdt_ping_other_cpus(struct msm_watchdog_data *wdog_dd)
 static void qcom_wdt_pet_task_wakeup(struct timer_list *t)
 {
 	struct msm_watchdog_data *wdog_dd =
-		from_timer(wdog_dd, t, pet_timer);
+		timer_container_of(wdog_dd, t, pet_timer);
 	wdog_dd->timer_expired = true;
 	wdog_dd->timer_fired = sched_clock();
 	wake_up(&wdog_dd->pet_complete);
@@ -548,7 +543,7 @@ static void qcom_wdt_pet_task_wakeup(struct timer_list *t)
 static void qcom_wdt_user_pet_bite(struct timer_list *t)
 {
 	struct msm_watchdog_data *wdog_dd =
-		from_timer(wdog_dd, t, user_pet_timer);
+		timer_container_of(wdog_dd, t, user_pet_timer);
 	if (!wdog_dd->user_pet_complete) {
 		dev_info(wdog_dd->dev, "QCOM Apps Watchdog user pet timeout!\n");
 		qcom_wdt_trigger_bite();
@@ -653,9 +648,9 @@ void qcom_wdt_remove(struct platform_device *pdev)
 		free_percpu((void __percpu *)wdog_dd->wdog_cpu_dd);
 	irq_dispose_mapping(wdog_dd->bark_irq);
 	dev_info(wdog_dd->dev, "QCOM Apps Watchdog Exit - Deactivated\n");
-	del_timer_sync(&wdog_dd->pet_timer);
+	timer_delete_sync(&wdog_dd->pet_timer);
 	if (wdog_dd->user_pet_enabled)
-		del_timer_sync(&wdog_dd->user_pet_timer);
+		timer_delete_sync(&wdog_dd->user_pet_timer);
 	wdog_dd->timer_expired = true;
 	wdog_dd->user_pet_complete = true;
 	kthread_stop(wdog_dd->watchdog_task);
@@ -829,7 +824,7 @@ static int qcom_wdt_init(struct msm_watchdog_data *wdog_dd,
 			free_percpu((void __percpu *)wdog_dd->wdog_cpu_dd);
 		}
 
-		del_timer_sync(&wdog_dd->pet_timer);
+		timer_delete_sync(&wdog_dd->pet_timer);
 		dev_err(wdog_dd->dev, "Failed Initializing QCOM Apps Watchdog\n");
 		return ret;
 	}

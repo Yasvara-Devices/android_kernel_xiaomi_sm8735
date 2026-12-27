@@ -67,45 +67,103 @@ if (print) { \
 #define APPS_PROC_TO_QUP_VOTE	140000
 
 /* COMMON SE REGISTERS */
+#ifndef GENI_GENERAL_CFG
 #define GENI_GENERAL_CFG		(0x10)
+#endif
+#ifndef GENI_CLK_CTRL_RO
 #define GENI_CLK_CTRL_RO		(0x60)
+#endif
+#ifndef GENI_FW_MULTILOCK_MSA_RO
 #define GENI_FW_MULTILOCK_MSA_RO	(0x74)
+#endif
 #define GENI_INIT_CFG_REVISION		(0x0)
 
 /* SE_DMA_GENERAL_CFG */
+#ifndef DMA_IF_EN_RO
 #define DMA_IF_EN_RO			(0xe20)
+#endif
+#ifndef SE_GSI_EVENT_EN
 #define SE_GSI_EVENT_EN			(0xe18)
+#endif
+#ifndef SE_IRQ_EN
 #define SE_IRQ_EN			(0xe1c)
+#endif
+#ifndef DMA_GENERAL_CFG
 #define DMA_GENERAL_CFG			(0xe30)
+#endif
+#ifndef SE_DMA_QSB_TRANS_CFG
 #define SE_DMA_QSB_TRANS_CFG		(0xe38)
+#endif
+#ifndef SE_DMA_DEBUG_REG0
 #define SE_DMA_DEBUG_REG0		(0xE40)
+#endif
+#ifndef SE_DMA_TX_PTR_L
 #define SE_DMA_TX_PTR_L			(0xC30)
+#endif
+#ifndef SE_DMA_TX_PTR_H
 #define SE_DMA_TX_PTR_H			(0xC34)
+#endif
+#ifndef SE_DMA_TX_ATTR
 #define SE_DMA_TX_ATTR			(0xC38)
+#endif
+#ifndef SE_DMA_TX_LEN
 #define SE_DMA_TX_LEN                   (0xC3C)
+#endif
+#ifndef SE_DMA_TX_IRQ_EN
 #define SE_DMA_TX_IRQ_EN                (0xC48)
+#endif
+#ifndef SE_DMA_TX_LEN_IN
 #define SE_DMA_TX_LEN_IN                (0xC54)
+#endif
 #define GENI_SE_DMA_EOT_BUF		(BIT(0))
 
+#ifndef SE_DMA_RX_PTR_L
 #define SE_DMA_RX_PTR_L			(0xD30)
+#endif
+#ifndef SE_DMA_RX_PTR_H
 #define SE_DMA_RX_PTR_H			(0xD34)
+#endif
+#ifndef SE_DMA_RX_ATTR
 #define SE_DMA_RX_ATTR			(0xD38)
+#endif
+#ifndef SE_DMA_RX_LEN
 #define SE_DMA_RX_LEN			(0xD3C)
+#endif
+#ifndef SE_DMA_RX_IRQ_EN
 #define SE_DMA_RX_IRQ_EN                (0xD48)
+#endif
 
+#ifndef SE_DMA_TX_IRQ_EN_SET
 #define SE_DMA_TX_IRQ_EN_SET	(0xC4C)
+#endif
+#ifndef SE_DMA_TX_IRQ_EN_CLR
 #define SE_DMA_TX_IRQ_EN_CLR	(0xC50)
+#endif
 
+#ifndef SE_DMA_RX_IRQ_EN_SET
 #define SE_DMA_RX_IRQ_EN_SET	(0xD4C)
+#endif
+#ifndef SE_DMA_RX_IRQ_EN_CLR
 #define SE_DMA_RX_IRQ_EN_CLR	(0xD50)
+#endif
 
 #define TX_GENI_CANCEL_IRQ		(BIT(14))
+#ifndef SE_HW_PARAM_2
 #define SE_HW_PARAM_2                   (0xE2C)
+#endif
 /* DMA DEBUG Register fields */
+#ifndef DMA_TX_ACTIVE
 #define DMA_TX_ACTIVE			(BIT(0))
+#endif
+#ifndef DMA_RX_ACTIVE
 #define DMA_RX_ACTIVE			(BIT(1))
+#endif
+#ifndef DMA_TX_STATE
 #define DMA_TX_STATE			(GENMASK(7, 4))
+#endif
+#ifndef DMA_RX_STATE
 #define DMA_RX_STATE			(GENMASK(11, 8))
+#endif
 
 /* SE_IRQ_EN fields */
 #define DMA_RX_IRQ_EN			(BIT(0))
@@ -121,7 +179,9 @@ if (print) { \
 
 /* GENI_OUTPUT_CTRL fields */
 #define GENI_CFG_REG80		0x240
+#ifndef GENI_IO_MUX_0_EN
 #define GENI_IO_MUX_0_EN	BIT(0)
+#endif
 #define GENI_IO_MUX_1_EN	BIT(2)
 
 /* GENI_CFG_REG80 fields */
@@ -133,11 +193,21 @@ if (print) { \
 #define GSI_RX_PACK_EN          (BIT(1))
 #define GSI_PRESERVE_PACK       (BIT(2))
 
+#ifndef HW_VER_MAJOR_MASK
 #define HW_VER_MAJOR_MASK GENMASK(31, 28)
+#endif
+#ifndef HW_VER_MAJOR_SHFT
 #define HW_VER_MAJOR_SHFT 28
+#endif
+#ifndef HW_VER_MINOR_MASK
 #define HW_VER_MINOR_MASK GENMASK(27, 16)
+#endif
+#ifndef HW_VER_MINOR_SHFT
 #define HW_VER_MINOR_SHFT 16
+#endif
+#ifndef HW_VER_STEP_MASK
 #define HW_VER_STEP_MASK GENMASK(15, 0)
+#endif
 
 #define OTHER_IO_OE		BIT(12)
 #define IO2_DATA_IN_SEL		BIT(11)
@@ -198,7 +268,7 @@ static inline int geni_se_common_resources_init(struct geni_se *se, u32 geni_to_
 {
 	int ret;
 
-	ret = geni_icc_get(se, "qup-memory");
+	ret = geni_icc_get(se);
 	if (ret)
 		return ret;
 

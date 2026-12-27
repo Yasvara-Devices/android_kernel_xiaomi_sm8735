@@ -283,7 +283,7 @@ static int gh_rm_core_notifier_call(struct notifier_block *nb, unsigned long act
  */
 int gh_rm_virq_to_irq(u32 virq, u32 type)
 {
-	return gh_get_irq(virq, type, of_node_to_fwnode(gh_rm_intc));
+	return gh_get_irq(virq, type, of_fwnode_handle(gh_rm_intc));
 }
 EXPORT_SYMBOL_GPL(gh_rm_virq_to_irq);
 

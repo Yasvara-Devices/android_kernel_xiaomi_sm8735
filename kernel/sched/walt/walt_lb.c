@@ -421,9 +421,10 @@ static int walt_lb_pull_tasks(int dst_cpu, int src_cpu,
 				 */
 				wts = (struct walt_task_struct *)android_task_vendor_data(p);
 				trace_walt_active_load_balance(p, src_cpu, dst_cpu, wts);
-				success = stop_one_cpu_nowait(src_cpu,
+				stop_one_cpu_nowait(src_cpu,
 						stop_walt_lb_active_migration,
 						src_rq, &src_rq->active_balance_work);
+				success = true;
 				if (!success)
 					clear_reserved(dst_cpu);
 
@@ -505,7 +506,7 @@ static int find_first_idle_if_others_are_busy(void)
 static bool similar_cap_skip_cpu(int cpu)
 {
 	struct rq *rq = cpu_rq(cpu);
-	int cfs_nr_running = rq->cfs.h_nr_running;
+	int cfs_nr_running = rq->cfs.h_nr_queued;
 
 	if (cpu_halted(cpu) && cfs_nr_running)
 		return false;
@@ -571,12 +572,12 @@ static int walt_lb_find_busiest_from_higher_cap_cpu(int dst_cpu, const cpumask_t
 		total_cpus += 1;
 		total_util += util;
 		total_capacity += capacity_orig_of(i);
-		total_nr += cpu_rq(i)->cfs.h_nr_running;
+		total_nr += cpu_rq(i)->cfs.h_nr_queued;
 
-		if (cpu_rq(i)->cfs.h_nr_running < 2)
+		if (cpu_rq(i)->cfs.h_nr_queued < 2)
 			continue;
 
-		if (cpu_rq(i)->cfs.h_nr_running == 2 &&
+		if (cpu_rq(i)->cfs.h_nr_queued == 2 &&
 			task_util(cpu_rq(i)->curr) < SMALL_TASK_THRESHOLD)
 			continue;
 
@@ -640,7 +641,7 @@ static int walt_lb_find_busiest_from_lower_cap_cpu(int dst_cpu, const cpumask_t 
 		total_cpus += 1;
 		total_util += util;
 		total_capacity += capacity_orig_of(i);
-		total_nr += cpu_rq(i)->cfs.h_nr_running;
+		total_nr += cpu_rq(i)->cfs.h_nr_queued;
 
 		/*
 		 * no point in selecting this CPU as busy, as
@@ -650,7 +651,7 @@ static int walt_lb_find_busiest_from_lower_cap_cpu(int dst_cpu, const cpumask_t 
 			continue;
 
 		/* active migration is allowed only to idle cpu */
-		if (cpu_rq(i)->cfs.h_nr_running < 2 &&
+		if (cpu_rq(i)->cfs.h_nr_queued < 2 &&
 			(!wrq->walt_stats.nr_big_tasks || !treat_dst_idle))
 			continue;
 
@@ -776,9 +777,10 @@ void walt_lb_tick(struct rq *rq)
 	raw_spin_unlock_irqrestore(&walt_lb_migration_lock, flags);
 
 	trace_walt_active_load_balance(p, prev_cpu, new_cpu, wts);
-	ret = stop_one_cpu_nowait(prev_cpu,
+	stop_one_cpu_nowait(prev_cpu,
 			stop_walt_lb_active_migration, rq,
 			&rq->active_balance_work);
+	ret = true;
 	if (!ret)
 		clear_reserved(new_cpu);
 	else
@@ -1011,11 +1013,11 @@ found_busy_cpu:
 unlock:
 	raw_spin_lock(&this_rq->__lock);
 rt_pulled:
-	if (this_rq->cfs.h_nr_running && !*pulled_task)
+	if (this_rq->cfs.h_nr_queued && !*pulled_task)
 		*pulled_task = 1;
 
 	/* Is there a task of a high priority class? */
-	if (this_rq->nr_running != this_rq->cfs.h_nr_running)
+	if (this_rq->nr_running != this_rq->cfs.h_nr_queued)
 		*pulled_task = -1;
 
 	/* reset the idle time stamp if we pulled any task */
@@ -1249,9 +1251,10 @@ void sched_walt_oscillate(unsigned int busy_cpu)
 		 */
 		wts = (struct walt_task_struct *)android_task_vendor_data(p);
 		oscillate_cpu = src_cpu;
-		success = stop_one_cpu_nowait(src_cpu,
+		stop_one_cpu_nowait(src_cpu,
 				stop_walt_lb_active_migration,
 				src_rq, &src_rq->active_balance_work);
+		success = true;
 
 		if (!success) {
 			no_oscillate_reason = 102;

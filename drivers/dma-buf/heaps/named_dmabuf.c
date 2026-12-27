@@ -28,7 +28,7 @@
 #define CREATE_TRACE_POINTS
 #include "named_dmabuf_trace.h"
 
-MODULE_IMPORT_NS(DMA_BUF);
+MODULE_IMPORT_NS("DMA_BUF");
 
 /* Max buffers per instance (ctrl cdev + up to 255 named buffers) */
 #define NAMED_DMABUF_MAX_MINORS	256

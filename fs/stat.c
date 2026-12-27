@@ -18,6 +18,7 @@
 #include <linux/syscalls.h>
 #include <linux/pagemap.h>
 #include <linux/compat.h>
+#include <linux/yasvara_hide.h>
 #include <linux/iversion.h>
 
 #include <linux/uaccess.h>
@@ -279,10 +280,14 @@ EXPORT_SYMBOL(vfs_getattr);
  */
 int vfs_fstat(int fd, struct kstat *stat)
 {
+	int error;
 	CLASS(fd_raw, f)(fd);
 	if (fd_empty(f))
 		return -EBADF;
-	return vfs_getattr(&fd_file(f)->f_path, stat, STATX_BASIC_STATS, 0);
+	error = vfs_getattr(&fd_file(f)->f_path, stat, STATX_BASIC_STATS, 0);
+	if (!error)
+		stat->dev = yasvara_visible_dev_stat(fd_file(f)->f_path.mnt, stat->dev);
+	return error;
 }
 
 static int statx_lookup_flags(int flags)
@@ -300,21 +305,60 @@ static int statx_lookup_flags(int flags)
 static int vfs_statx_path(const struct path *path, int flags, struct kstat *stat,
 			  u32 request_mask)
 {
-	int error = vfs_getattr(path, stat, request_mask, flags);
+	int error;
+
+	if (unlikely(yasvara_should_hide_stat(path)))
+		return -ENOENT;
+
+	error = vfs_getattr(path, stat, request_mask, flags);
 	if (error)
 		return error;
 
-	if (request_mask & STATX_MNT_ID_UNIQUE) {
-		stat->mnt_id = real_mount(path->mnt)->mnt_id_unique;
-		stat->result_mask |= STATX_MNT_ID_UNIQUE;
-	} else {
-		stat->mnt_id = real_mount(path->mnt)->mnt_id;
-		stat->result_mask |= STATX_MNT_ID;
-	}
+	if (unlikely(yasvara_hide_mounts_on())) {
+		if (yasvara_is_app_uid()) {
+			struct yasvara_mnt_view mnt_view;
 
-	if (path_mounted(path))
-		stat->attributes |= STATX_ATTR_MOUNT_ROOT;
-	stat->attributes_mask |= STATX_ATTR_MOUNT_ROOT;
+			yasvara_resolve_visible_mount(path->mnt, &mnt_view);
+			if (mnt_view.redirected)
+				stat->dev = mnt_view.s_dev;
+			if (request_mask & STATX_MNT_ID_UNIQUE) {
+				stat->mnt_id = mnt_view.mnt_id_unique;
+				stat->result_mask |= STATX_MNT_ID_UNIQUE;
+			} else {
+				stat->mnt_id = mnt_view.mnt_id;
+				stat->result_mask |= STATX_MNT_ID;
+			}
+
+			if (path_mounted(path) && (!mnt_view.redirected || mnt_view.same_root))
+				stat->attributes |= STATX_ATTR_MOUNT_ROOT;
+			stat->attributes_mask |= STATX_ATTR_MOUNT_ROOT;
+		} else {
+			stat->dev = yasvara_visible_dev_non_app(path->mnt, stat->dev);
+			if (request_mask & STATX_MNT_ID_UNIQUE) {
+				stat->mnt_id = real_mount(path->mnt)->mnt_id_unique;
+				stat->result_mask |= STATX_MNT_ID_UNIQUE;
+			} else {
+				stat->mnt_id = real_mount(path->mnt)->mnt_id;
+				stat->result_mask |= STATX_MNT_ID;
+			}
+
+			if (path_mounted(path))
+				stat->attributes |= STATX_ATTR_MOUNT_ROOT;
+			stat->attributes_mask |= STATX_ATTR_MOUNT_ROOT;
+		}
+	} else {
+		if (request_mask & STATX_MNT_ID_UNIQUE) {
+			stat->mnt_id = real_mount(path->mnt)->mnt_id_unique;
+			stat->result_mask |= STATX_MNT_ID_UNIQUE;
+		} else {
+			stat->mnt_id = real_mount(path->mnt)->mnt_id;
+			stat->result_mask |= STATX_MNT_ID;
+		}
+
+		if (path_mounted(path))
+			stat->attributes |= STATX_ATTR_MOUNT_ROOT;
+		stat->attributes_mask |= STATX_ATTR_MOUNT_ROOT;
+	}
 	return 0;
 }
 
@@ -584,6 +628,11 @@ retry:
 	error = filename_lookup(dfd, name, lookup_flags, &path, NULL);
 	if (unlikely(error))
 		return error;
+
+	if (unlikely(yasvara_should_hide_stat(&path))) {
+		path_put(&path);
+		return -ENOENT;
+	}
 
 	/*
 	 * AFS mountpoints allow readlink(2) but are not symlinks

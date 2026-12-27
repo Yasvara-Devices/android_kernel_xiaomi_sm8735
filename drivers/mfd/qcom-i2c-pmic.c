@@ -609,7 +609,7 @@ static int i2c_pmic_probe(struct i2c_client *client)
 	if (!of_property_read_bool(chip->dev->of_node, "interrupt-controller"))
 		goto probe_children;
 
-	chip->domain = irq_domain_add_tree(client->dev.of_node,
+	chip->domain = irq_domain_create_tree(of_fwnode_handle(client->dev.of_node),
 					   &i2c_pmic_domain_ops, chip);
 	if (!chip->domain) {
 		rc = -ENOMEM;
