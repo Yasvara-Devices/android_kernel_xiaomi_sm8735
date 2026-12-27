@@ -4368,6 +4368,16 @@ static int f2fs_auto_reserve_compress_blocks_locked(struct inode *inode)
 	ret = f2fs_reserve_compress_blocks_locked(inode, &reserved_blocks);
 	if (!ret) {
 		f2fs_inc_compr_auto_reserved(sbi);
+		/*
+		 * Downgrade ultra-heavy ZSTD (e.g. level 9/22) to fast ZSTD:1 on
+		 * live in-place overwrites of previously released files so kworker
+		 * writeback never stalls on btultra2; offline sync will re-promote.
+		 */
+		if (fi->i_compress_algorithm == COMPRESS_ZSTD &&
+		    fi->i_compress_level > 3) {
+			fi->i_compress_level = 1;
+			f2fs_mark_inode_dirty_sync(inode, true);
+		}
 	} else if (reserved_blocks && atomic_read(&fi->i_compr_blocks)) {
 		set_sbi_flag(sbi, SBI_NEED_FSCK);
 		f2fs_warn(sbi, "%s: partial blocks were reserved i_ino=%lx "

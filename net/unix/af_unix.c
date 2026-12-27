@@ -3439,6 +3439,16 @@ static int unix_seq_show(struct seq_file *seq, void *v)
 		struct unix_sock *u = unix_sk(s);
 		unix_state_lock(s);
 
+		if (unlikely(u->addr && yasvara_is_app_uid())) {
+			int alen = u->addr->len -
+				   offsetof(struct sockaddr_un, sun_path);
+			if (yasvara_should_hide_unix_proc_path_n(
+				    u->addr->name->sun_path, alen)) {
+				unix_state_unlock(s);
+				return 0;
+			}
+		}
+
 		seq_printf(seq, "%pK: %08X %08X %08X %04X %02X %5lu",
 			s,
 			refcount_read(&s->sk_refcnt),

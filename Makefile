@@ -1013,6 +1013,9 @@ endif
 
 # Limit inlining across translation units to reduce binary size
 KBUILD_LDFLAGS += -mllvm -import-instr-limit=5
+ifdef CONFIG_LTO_CLANG_FULL
+KBUILD_LDFLAGS += --lto-O3 --lto-CGO3
+endif
 endif
 
 ifdef CONFIG_LTO

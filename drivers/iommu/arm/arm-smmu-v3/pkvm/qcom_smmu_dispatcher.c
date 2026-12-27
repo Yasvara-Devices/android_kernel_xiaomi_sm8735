@@ -57,8 +57,10 @@ int smmu_vendor_unregister_driver(struct smmu_vendor_driver *driver)
 	for (i = 0; i < num_registered_drivers; i++) {
 		if (registered_drivers[i] == driver) {
 			/* Shift remaining drivers down */
-			for (j = i; j < num_registered_drivers - 1; j++)
-				registered_drivers[j] = registered_drivers[j + 1];
+			for (j = i; j < num_registered_drivers - 1; j++) {
+				WRITE_ONCE(registered_drivers[j], registered_drivers[j + 1]);
+				barrier();
+			}
 			registered_drivers[num_registered_drivers - 1] = NULL;
 			num_registered_drivers--;
 			return 0;
