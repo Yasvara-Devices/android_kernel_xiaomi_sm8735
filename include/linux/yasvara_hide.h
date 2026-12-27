@@ -258,7 +258,7 @@ static inline bool yasvara_is_hidden_prop_ctx_name_n(const char *name, size_t le
 	}
 }
 
-static inline bool yasvara_is_forbidden_vma_str_n(const char *s, size_t max_len)
+static inline bool yasvara_is_forbidden_vma_exact_len(const char *s, size_t len)
 {
 	static const struct yasvara_lit vma_markers[] = {
 		YASVARA_LIT("xposed"),
@@ -273,19 +273,89 @@ static inline bool yasvara_is_forbidden_vma_str_n(const char *s, size_t max_len)
 		YASVARA_LIT("yasvara_kait"),
 		YASVARA_LIT("yasvara-kait"),
 	};
-	static const u32 vma_first_mask =
-		(1U << ('c' - 'a')) | (1U << ('l' - 'a')) |
-		(1U << ('s' - 'a')) | (1U << ('x' - 'a')) |
-		(1U << ('y' - 'a'));
+	size_t i = 0;
 
+	if (unlikely(!s || len < 6))
+		return false;
+
+	/*
+	 * Unrolled 64-bit multi-byte SWAR anchor scan (8 positions/iter):
+	 * Every marker starts with one of 6 rare 2/3/4-byte prefixes:
+	 *   "xp", "lsp", "chs", "libd"/"libp", "san", "yas"
+	 * Probing multi-byte anchors eliminates false positives on common system
+	 * library names ("libc.so", "libart.so", "linker64", "system", "apex").
+	 */
+	for (; i + 11 <= len; i += 8) {
+		u64 w0 = yasvara_get_unaligned_le64(s + i) | YASVARA_SWAR_CASE_BIT;
+		u64 w1 = yasvara_get_unaligned_le64(s + i + 1) | YASVARA_SWAR_CASE_BIT;
+		u64 w2 = yasvara_get_unaligned_le64(s + i + 2) | YASVARA_SWAR_CASE_BIT;
+		u64 w3 = yasvara_get_unaligned_le64(s + i + 3) | YASVARA_SWAR_CASE_BIT;
+		u64 hits =
+			(yasvara_swar_has_byte(w0, 'x') & yasvara_swar_has_byte(w1, 'p')) |
+			(yasvara_swar_has_byte(w0, 'l') & yasvara_swar_has_byte(w1, 's') &
+			 yasvara_swar_has_byte(w2, 'p')) |
+			(yasvara_swar_has_byte(w0, 'c') & yasvara_swar_has_byte(w1, 'h') &
+			 yasvara_swar_has_byte(w2, 's')) |
+			(yasvara_swar_has_byte(w0, 'l') & yasvara_swar_has_byte(w1, 'i') &
+			 yasvara_swar_has_byte(w2, 'b') &
+			 (yasvara_swar_has_byte(w3, 'd') | yasvara_swar_has_byte(w3, 'p'))) |
+			(yasvara_swar_has_byte(w0, 's') & yasvara_swar_has_byte(w1, 'a') &
+			 yasvara_swar_has_byte(w2, 'n')) |
+			(yasvara_swar_has_byte(w0, 'y') & yasvara_swar_has_byte(w1, 'a') &
+			 yasvara_swar_has_byte(w2, 's'));
+
+		while (unlikely(hits)) {
+			unsigned int lane = (unsigned int)(__builtin_ctzll(hits) >> 3);
+			size_t pos = i + lane;
+			unsigned char c = yasvara_ascii_lower((unsigned char)s[pos]);
+			size_t rem = len - pos;
+			size_t m;
+
+			hits &= hits - 1;
+			for (m = 0; m < sizeof(vma_markers) / sizeof(vma_markers[0]); m++) {
+				if ((unsigned char)vma_markers[m].str[0] == c &&
+				    rem >= vma_markers[m].len &&
+				    yasvara_eq_ci_prefix_exact(s + pos, &vma_markers[m]))
+					return true;
+			}
+		}
+	}
+
+	/* Tail scan for remaining start positions (at most len - 6 + 1 <= 5 bytes). */
+	for (; i + 6 <= len; i++) {
+		unsigned char c0 = (unsigned char)s[i] | 0x20;
+		unsigned char c1 = (unsigned char)s[i + 1] | 0x20;
+		unsigned char c2 = (unsigned char)s[i + 2] | 0x20;
+		size_t rem = len - i;
+		size_t m;
+
+		if (!((c0 == 'x' && c1 == 'p') ||
+		      (c0 == 'l' && ((c1 == 's' && c2 == 'p') || (c1 == 'i' && c2 == 'b'))) ||
+		      (c0 == 'c' && c1 == 'h' && c2 == 's') ||
+		      (c0 == 's' && c1 == 'a' && c2 == 'n') ||
+		      (c0 == 'y' && c1 == 'a' && c2 == 's')))
+			continue;
+
+		for (m = 0; m < sizeof(vma_markers) / sizeof(vma_markers[0]); m++) {
+			if ((unsigned char)vma_markers[m].str[0] == c0 &&
+			    rem >= vma_markers[m].len &&
+			    yasvara_eq_ci_prefix_exact(s + i, &vma_markers[m]))
+				return true;
+		}
+	}
+	return false;
+}
+
+static inline bool yasvara_is_forbidden_vma_str_n(const char *s, size_t max_len)
+{
 	/*
 	 * Do not omit /dev/__properties__/ VMAs from /proc/pid/maps: bionic maps
 	 * property areas in Zygote/app mm, and dropping them from maps creates a
 	 * VMA hole detectable by mincore + MAP_FIXED_NOREPLACE scans.
 	 */
-	return yasvara_has_ci_marker_n(s, max_len, vma_markers,
-				       sizeof(vma_markers) / sizeof(vma_markers[0]),
-				       vma_first_mask);
+	if (unlikely(!s || max_len < 6))
+		return false;
+	return yasvara_is_forbidden_vma_exact_len(s, yasvara_strnlen_bounded(s, max_len));
 }
 
 static inline bool yasvara_is_forbidden_mount_str_n(const char *s, size_t max_len)
@@ -466,9 +536,13 @@ static __always_inline bool yasvara_shadow_props_on(void)
 	return static_branch_unlikely(&yasvara_shadow_props_key);
 }
 
-static inline bool yasvara_is_app_uid(void)
+static __always_inline bool yasvara_is_app_uid(void)
 {
-	return (from_kuid(&init_user_ns, current_uid()) % 100000) >= 10000;
+	u32 uid = from_kuid(&init_user_ns, current_uid());
+
+	if (likely(uid < 100000U))
+		return uid >= 10000U;
+	return (uid % 100000U) >= 10000U;
 }
 
 struct vfsmount;
@@ -1428,18 +1502,24 @@ static inline bool yasvara_dentry_maybe_hide_dir(const struct dentry *dentry)
 
 static __always_inline bool yasvara_should_hide_open(const struct path *path, int open_flag)
 {
+	struct dentry *dentry;
+
 	if (likely(!yasvara_is_app_uid()))
 		return false;
-	if (likely(!yasvara_dentry_maybe_hidden(path->dentry)))
+	dentry = READ_ONCE(path->dentry);
+	if (likely(dentry && (READ_ONCE(dentry->d_flags) & DCACHE_YASVARA_PATH_SAFE)))
 		return false;
 	return yasvara_should_hide_path_slow(path, open_flag, true);
 }
 
 static __always_inline bool yasvara_should_hide_stat(const struct path *path)
 {
+	struct dentry *dentry;
+
 	if (likely(!yasvara_is_app_uid()))
 		return false;
-	if (likely(!yasvara_dentry_maybe_hidden(path->dentry)))
+	dentry = READ_ONCE(path->dentry);
+	if (likely(dentry && (READ_ONCE(dentry->d_flags) & DCACHE_YASVARA_PATH_SAFE)))
 		return false;
 	return yasvara_should_hide_path_slow(path, 0, false);
 }

@@ -354,6 +354,9 @@ struct proc_maps_private {
 #ifdef CONFIG_NUMA
 	struct mempolicy *task_mempolicy;
 #endif
+	const struct file *yasvara_last_file;
+	bool yasvara_last_hide;
+	bool yasvara_hide_active;
 } __randomize_layout;
 
 struct mm_struct *proc_mem_open(struct inode *inode, unsigned int mode);

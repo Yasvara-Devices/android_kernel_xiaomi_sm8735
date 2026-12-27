@@ -2821,6 +2821,10 @@ static void __d_move(struct dentry *dentry, struct dentry *target,
 	__d_rehash(dentry);
 	fsnotify_update_flags(dentry);
 	fscrypt_handle_d_move(dentry);
+	dentry->d_flags &= ~(DCACHE_YASVARA_VMA_CHECKED | DCACHE_YASVARA_VMA_HIDDEN |
+			     DCACHE_YASVARA_PATH_SAFE);
+	target->d_flags &= ~(DCACHE_YASVARA_VMA_CHECKED | DCACHE_YASVARA_VMA_HIDDEN |
+			     DCACHE_YASVARA_PATH_SAFE);
 
 	write_seqcount_end(&target->d_seq);
 	write_seqcount_end(&dentry->d_seq);

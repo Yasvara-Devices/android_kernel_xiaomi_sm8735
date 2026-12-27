@@ -224,8 +224,12 @@ struct dentry_operations {
 #define DCACHE_SPECIAL_TYPE		(5 << 20) /* Other file type */
 #define DCACHE_SYMLINK_TYPE		(6 << 20) /* Symlink */
 
+#define DCACHE_YASVARA_VMA_CHECKED	BIT(23) /* Yasvara /proc/maps hide verdict cached */
+#define DCACHE_YASVARA_VMA_HIDDEN	BIT(24) /* Yasvara /proc/maps hide verdict == true */
+
 #define DCACHE_NOKEY_NAME		BIT(25) /* Encrypted name encoded without key */
 #define DCACHE_OP_REAL			BIT(26)
+#define DCACHE_YASVARA_PATH_SAFE	BIT(27) /* Yasvara open/stat verdict == safe (ro fs) */
 
 #define DCACHE_PAR_LOOKUP		BIT(28) /* being looked up (with parent locked shared) */
 #define DCACHE_DENTRY_CURSOR		BIT(29)

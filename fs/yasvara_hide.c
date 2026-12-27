@@ -313,18 +313,39 @@ static int __init yasvara_hide_init(void)
 }
 late_initcall(yasvara_hide_init);
 
+static inline void yasvara_mark_dentry_path_safe(const struct path *path,
+						 struct dentry *dentry)
+{
+	if (likely(dentry && path->mnt && path->mnt->mnt_sb &&
+		   sb_rdonly(path->mnt->mnt_sb) &&
+		   dentry != path->mnt->mnt_root &&
+		   dentry->d_sb == path->mnt->mnt_sb &&
+		   !(READ_ONCE(dentry->d_flags) & DCACHE_YASVARA_PATH_SAFE))) {
+		spin_lock(&dentry->d_lock);
+		dentry->d_flags |= DCACHE_YASVARA_PATH_SAFE;
+		spin_unlock(&dentry->d_lock);
+	}
+}
+
 bool yasvara_should_hide_path_slow(const struct path *path, int open_flag, bool is_open)
 {
+	struct dentry *dentry = READ_ONCE(path->dentry);
 	char buf[256];
 	char *resolved;
 	u8 kind;
 
+	if (likely(!yasvara_dentry_maybe_hidden(dentry))) {
+		yasvara_mark_dentry_path_safe(path, dentry);
+		return false;
+	}
 	resolved = d_path(path, buf, sizeof(buf));
 	if (IS_ERR(resolved))
 		return false;
 	kind = yasvara_match_hidden_path(resolved);
-	if (kind == YASVARA_HIDE_PATH_NONE)
+	if (kind == YASVARA_HIDE_PATH_NONE) {
+		yasvara_mark_dentry_path_safe(path, dentry);
 		return false;
+	}
 	if (kind == YASVARA_HIDE_PATH_KAIT_IDLE && yasvara_hide_maps_on())
 		return false;
 	if (kind == YASVARA_HIDE_PATH_USER_CACERT)
