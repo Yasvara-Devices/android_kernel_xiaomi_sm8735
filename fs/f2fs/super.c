@@ -1178,8 +1178,7 @@ static int parse_options(struct f2fs_sb_info *sbi, char *options, bool is_remoun
 			ext = F2FS_OPTION(sbi).extensions;
 			ext_cnt = F2FS_OPTION(sbi).compress_ext_cnt;
 
-			if (strlen(name) >= F2FS_EXTENSION_LEN ||
-				ext_cnt >= COMPRESS_EXT_NUM) {
+			if (strlen(name) >= F2FS_EXTENSION_LEN) {
 				f2fs_err(sbi,
 					"invalid extension length/number");
 				kfree(name);
@@ -1189,6 +1188,13 @@ static int parse_options(struct f2fs_sb_info *sbi, char *options, bool is_remoun
 			if (is_compress_extension_exist(sbi, name, true)) {
 				kfree(name);
 				break;
+			}
+
+			if (ext_cnt >= COMPRESS_EXT_NUM) {
+				f2fs_err(sbi,
+					"invalid extension length/number");
+				kfree(name);
+				return -EINVAL;
 			}
 
 			ret = strscpy(ext[ext_cnt], name);
@@ -1211,8 +1217,7 @@ static int parse_options(struct f2fs_sb_info *sbi, char *options, bool is_remoun
 			noext = F2FS_OPTION(sbi).noextensions;
 			noext_cnt = F2FS_OPTION(sbi).nocompress_ext_cnt;
 
-			if (strlen(name) >= F2FS_EXTENSION_LEN ||
-				noext_cnt >= COMPRESS_EXT_NUM) {
+			if (strlen(name) >= F2FS_EXTENSION_LEN) {
 				f2fs_err(sbi,
 					"invalid extension length/number");
 				kfree(name);
@@ -1222,6 +1227,13 @@ static int parse_options(struct f2fs_sb_info *sbi, char *options, bool is_remoun
 			if (is_compress_extension_exist(sbi, name, false)) {
 				kfree(name);
 				break;
+			}
+
+			if (noext_cnt >= COMPRESS_EXT_NUM) {
+				f2fs_err(sbi,
+					"invalid extension length/number");
+				kfree(name);
+				return -EINVAL;
 			}
 
 			ret = strscpy(noext[noext_cnt], name);
@@ -2318,6 +2330,7 @@ static void default_options(struct f2fs_sb_info *sbi, bool remount)
 		F2FS_OPTION(sbi).compress_algorithm = COMPRESS_LZ4;
 		F2FS_OPTION(sbi).compress_log_size = MIN_COMPRESS_LOG_SIZE;
 		F2FS_OPTION(sbi).compress_ext_cnt = 0;
+		F2FS_OPTION(sbi).nocompress_ext_cnt = 0;
 		F2FS_OPTION(sbi).compress_mode = COMPR_MODE_FS;
 	}
 	F2FS_OPTION(sbi).bggc_mode = BGGC_MODE_ON;
