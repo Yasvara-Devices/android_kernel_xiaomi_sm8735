@@ -58,6 +58,7 @@ static struct vfsmount *shm_mnt __ro_after_init;
 #include <linux/posix_acl.h>
 #include <linux/posix_acl_xattr.h>
 #include <linux/mman.h>
+#include <trace/hooks/mm.h>
 #include <linux/string.h>
 #include <linux/slab.h>
 #include <linux/backing-dev.h>
@@ -2205,10 +2206,14 @@ static struct folio *shmem_alloc_folio(gfp_t gfp, int order,
 {
 	struct mempolicy *mpol;
 	pgoff_t ilx;
-	struct folio *folio;
+	struct folio *folio = NULL;
 
 	mpol = shmem_get_pgoff_policy(info, index, order, &ilx);
+	trace_android_rvh_shmem_get_folio(info, &folio, order);
+	if (folio)
+		goto done;
 	folio = folio_alloc_mpol(gfp, order, mpol, ilx, numa_node_id());
+done:
 	mpol_cond_put(mpol);
 
 	return folio;

@@ -2650,6 +2650,8 @@ static inline bool task_can_migrate_to_preferred(struct task_struct *p, int cpu)
  */
 static inline bool is_cpu_allowed(struct task_struct *p, int cpu)
 {
+	bool allowed = true;
+
 	/* When not in the task's cpumask, no point in looking further. */
 	if (!task_allowed_on_cpu(p, cpu))
 		return false;
@@ -2658,12 +2660,15 @@ static inline bool is_cpu_allowed(struct task_struct *p, int cpu)
 	if (is_migration_disabled(p))
 		return cpu_online(cpu);
 
+	/* check for all cases */
+	trace_android_rvh_is_cpu_allowed(p, cpu, &allowed);
+
 	/* Non kernel threads are not allowed during either online or offline. */
 	if (!(p->flags & PF_KTHREAD)) {
 		/* Try to use preferred CPU if task's affinity allows */
 		if (task_can_migrate_to_preferred(p, cpu))
 			return false;
-		return cpu_active(cpu);
+		return cpu_active(cpu) && allowed;
 	}
 
 	/* KTHREAD_IS_PER_CPU is always allowed. */
@@ -2679,7 +2684,7 @@ static inline bool is_cpu_allowed(struct task_struct *p, int cpu)
 		return false;
 
 	/* Otherwise, they are allowed to run on online CPU. */
-	return cpu_online(cpu);
+	return cpu_online(cpu) && allowed;
 }
 
 /*
