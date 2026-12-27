@@ -2152,4 +2152,30 @@ config XILINX_AMS
 	  The driver can also be built as a module. If so, the module will be called
 	  xilinx-ams.
 
+# --- KP 5.0 soc-repo additions ---
+
+config QCOM_SPMI_ADC5_GEN3_DEBUG_LOGGING
+	bool "ADC5 GEN3 Debug Logging"
+	depends on QCOM_SPMI_ADC5_GEN3
+	help
+	  Say yes here to enable debug logging for Qualcomm Technologies, Inc.
+	  ADC5 Gen3 driver.
+
+	  This should be enabled when ADC timeout or ADC conversion faults are
+	  seen and need to be debugged. It will support dumping ADC registers
+	  when these issues occur and then will trigger kernel panic to get the
+	  context of the issue.
+
+
+config QTI_GLINK_ADC
+	tristate "Qualcomm Technologies Inc. PMIC Glink ADC"
+	depends on QTI_PMIC_GLINK
+	help
+	  This is the IIO PMIC Glink ADC driver for Qualcomm Technologies, Inc.
+	  PMICs.  It supports reading multiple ADC channels using the Glink
+	  interface to communicate with charger firmware.  Channel value
+	  conversion is performed in firmware.  Both converted and raw values
+	  can be read.
+
+
 endmenu

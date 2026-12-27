@@ -84,12 +84,11 @@ struct icc_provider *icc_clk_register(struct device *dev,
 	struct icc_node *node;
 	int ret, i, j;
 
-	onecell = devm_kzalloc_flex(dev, *onecell, nodes, 2 * num_clocks);
+	onecell = devm_kzalloc(dev, struct_size(onecell, nodes, 2 * num_clocks), GFP_KERNEL);
 	if (!onecell)
 		return ERR_PTR(-ENOMEM);
-	onecell->num_nodes = 2 * num_clocks;
 
-	qp = devm_kzalloc_flex(dev, *qp, clocks, num_clocks);
+	qp = devm_kzalloc(dev, struct_size(qp, clocks, num_clocks), GFP_KERNEL);
 	if (!qp)
 		return ERR_PTR(-ENOMEM);
 
@@ -116,12 +115,6 @@ struct icc_provider *icc_clk_register(struct device *dev,
 		}
 
 		node->name = devm_kasprintf(dev, GFP_KERNEL, "%s_master", data[i].name);
-		if (!node->name) {
-			icc_node_destroy(node->id);
-			ret = -ENOMEM;
-			goto err;
-		}
-
 		node->data = &qp->clocks[i];
 		icc_node_add(node, provider);
 		/* link to the next node, slave */
@@ -135,16 +128,12 @@ struct icc_provider *icc_clk_register(struct device *dev,
 		}
 
 		node->name = devm_kasprintf(dev, GFP_KERNEL, "%s_slave", data[i].name);
-		if (!node->name) {
-			icc_node_destroy(node->id);
-			ret = -ENOMEM;
-			goto err;
-		}
-
 		/* no data for slave node */
 		icc_node_add(node, provider);
 		onecell->nodes[j++] = node;
 	}
+
+	onecell->num_nodes = j;
 
 	ret = icc_provider_register(provider);
 	if (ret)

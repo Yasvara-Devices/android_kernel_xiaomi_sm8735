@@ -4,3 +4,6 @@ obj-$(CONFIG_ARM_SMMU) += arm_smmu.o
 arm_smmu-objs += arm-smmu.o arm-smmu-impl.o arm-smmu-nvidia.o
 arm_smmu-$(CONFIG_ARM_SMMU_QCOM) += arm-smmu-qcom.o
 arm_smmu-$(CONFIG_ARM_SMMU_QCOM_DEBUG) += arm-smmu-qcom-debug.o
+
+# --- KP 5.0 soc-repo additions ---
+arm_smmu-$(CONFIG_ARM_SMMU_QCOM) += arm-smmu-qcom-pm.o

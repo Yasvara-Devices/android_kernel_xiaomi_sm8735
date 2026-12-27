@@ -67,3 +67,6 @@ source "drivers/virt/acrn/Kconfig"
 endif
 
 source "drivers/virt/coco/Kconfig"
+
+# --- KP 5.0 soc-repo additions ---
+source "drivers/virt/gunyah/Kconfig"

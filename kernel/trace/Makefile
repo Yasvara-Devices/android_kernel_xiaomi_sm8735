@@ -166,3 +166,8 @@ $(obj)/%.o.checked: $(obj)/%.o $(obj)/undefsyms_base.o FORCE
 always-$(CONFIG_SIMPLE_RING_BUFFER) += simple_ring_buffer.o.checked
 
 libftrace-y := ftrace.o
+
+# --- KP 5.0 soc-repo additions ---
+obj-$(CONFIG_IPC_LOGGING) += qcom_ipc_logging.o
+qcom_ipc_logging-objs += ipc_logging.o ipc_logging_debug.o
+qcom_ipc_logging-$(CONFIG_IPC_LOGGING_CDEV) += ipc_logging_cdev.o

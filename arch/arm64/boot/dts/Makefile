@@ -41,3 +41,8 @@ subdir-y += tesla
 subdir-y += ti
 subdir-y += toshiba
 subdir-y += xilinx
+
+# --- KP 5.0 soc-repo additions ---
+vendor  := $(src)/vendor
+ifneq "$(wildcard $(vendor)/Makefile)" ""
+endif

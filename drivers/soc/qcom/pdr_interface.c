@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * Copyright (C) 2020 The Linux Foundation. All rights reserved.
+ * Copyright (c) 2021,2025 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <linux/cleanup.h>
@@ -11,6 +12,9 @@
 #include <linux/workqueue.h>
 
 #include "pdr_internal.h"
+#include "../../remoteproc/qcom_common.h"
+
+#define PDR_IND_NOTIF_TIMEOUT CONFIG_PDR_INDICATION_NOTIF_TIMEOUT
 
 struct pdr_service {
 	char service_name[SERVREG_NAME_LENGTH + 1];
@@ -68,7 +72,11 @@ struct pdr_list_node {
 	u16 transaction_id;
 	struct pdr_service *pds;
 	struct list_head node;
+	struct timer_list timer;
 };
+
+static const char * const ind_notif_timeout_msg =
+	"PDR: Indication notifier %s, state: 0x%x, trans-id: %d\n taking too long";
 
 static int pdr_locator_new_server(struct qmi_handle *qmi,
 				  struct qmi_service *svc)
@@ -265,23 +273,45 @@ static int pdr_send_indack_msg(struct pdr_handle *pdr, struct pdr_service *pds,
 	return ret;
 }
 
+static void ind_notif_timeout_handler(struct timer_list *t)
+{
+	struct pdr_list_node *ind = from_timer(ind, t, timer);
+	struct pdr_service *pds = ind->pds;
+
+	if (IS_ENABLED(CONFIG_QCOM_PANIC_ON_PDR_NOTIF_TIMEOUT) &&
+	    system_state != SYSTEM_RESTART &&
+	    system_state != SYSTEM_POWER_OFF &&
+	    system_state != SYSTEM_HALT &&
+	    !qcom_device_shutdown_in_progress)
+		panic(ind_notif_timeout_msg, pds->service_path, pds->state, ind->transaction_id);
+	else
+		WARN(1, ind_notif_timeout_msg, pds->service_path, pds->state, ind->transaction_id);
+}
+
 static void pdr_indack_work(struct work_struct *work)
 {
 	struct pdr_handle *pdr = container_of(work, struct pdr_handle,
 					      indack_work);
 	struct pdr_list_node *ind, *tmp;
 	struct pdr_service *pds;
+	unsigned long timeout;
 
 	list_for_each_entry_safe(ind, tmp, &pdr->indack_list, node) {
 		pds = ind->pds;
 
 		mutex_lock(&pdr->status_lock);
 		pds->state = ind->curr_state;
+		timeout = jiffies + msecs_to_jiffies(PDR_IND_NOTIF_TIMEOUT);
+		mod_timer(&ind->timer, timeout);
 		pdr->status(pds->state, pds->service_path, pdr->priv);
+		del_timer_sync(&ind->timer);
 		mutex_unlock(&pdr->status_lock);
 
 		/* Ack the indication after clients release the PD resources */
 		pdr_send_indack_msg(pdr, pds, ind->transaction_id);
+
+		pr_info("PDR: Indication ack sent to %s, state: 0x%x, trans-id: %d\n",
+			pds->service_path, pds->state, ind->transaction_id);
 
 		mutex_lock(&pdr->list_lock);
 		list_del(&ind->node);
@@ -322,7 +352,7 @@ static void pdr_indication_cb(struct qmi_handle *qmi,
 		ind_msg->service_path, ind_msg->curr_state,
 		ind_msg->transaction_id);
 
-	ind = kzalloc_obj(*ind);
+	ind = kzalloc(sizeof(*ind), GFP_KERNEL);
 	if (!ind)
 		return;
 
@@ -330,6 +360,7 @@ static void pdr_indication_cb(struct qmi_handle *qmi,
 	ind->curr_state = ind_msg->curr_state;
 	ind->pds = pds;
 
+	timer_setup(&ind->timer, ind_notif_timeout_handler, 0);
 	mutex_lock(&pdr->list_lock);
 	list_add_tail(&ind->node, &pdr->indack_list);
 	mutex_unlock(&pdr->list_lock);
@@ -396,7 +427,8 @@ static int pdr_locate_service(struct pdr_handle *pdr, struct pdr_service *pds)
 	int domains_read = 0;
 	int ret, i;
 
-	struct servreg_get_domain_list_resp *resp __free(kfree) = kzalloc_obj(*resp);
+	struct servreg_get_domain_list_resp *resp __free(kfree) = kzalloc(sizeof(*resp),
+									  GFP_KERNEL);
 	if (!resp)
 		return -ENOMEM;
 
@@ -442,8 +474,8 @@ static void pdr_notify_lookup_failure(struct pdr_handle *pdr,
 				      struct pdr_service *pds,
 				      int err)
 {
-	pr_err("PDR: service lookup for %s failed: %d\n",
-	       pds->service_name, err);
+	pr_err("PDR: service lookup for %s:%s failed: %d\n",
+		pds->service_path, pds->service_name, err);
 
 	if (err == -ENXIO)
 		return;
@@ -519,11 +551,11 @@ struct pdr_service *pdr_add_lookup(struct pdr_handle *pdr,
 	    !service_path || strlen(service_path) > SERVREG_NAME_LENGTH)
 		return ERR_PTR(-EINVAL);
 
-	struct pdr_service *pds __free(kfree) = kzalloc_obj(*pds);
+	struct pdr_service *pds __free(kfree) = kzalloc(sizeof(*pds), GFP_KERNEL);
 	if (!pds)
 		return ERR_PTR(-ENOMEM);
 
-	pds->service = QMI_SERVICE_ID_SERVREG_NOTIF;
+	pds->service = SERVREG_NOTIFIER_SERVICE;
 	strscpy(pds->service_name, service_name, sizeof(pds->service_name));
 	strscpy(pds->service_path, service_path, sizeof(pds->service_path));
 	pds->need_locator_lookup = true;
@@ -644,7 +676,7 @@ struct pdr_handle *pdr_handle_alloc(void (*status)(int state,
 	if (!status)
 		return ERR_PTR(-EINVAL);
 
-	struct pdr_handle *pdr __free(kfree) = kzalloc_obj(*pdr);
+	struct pdr_handle *pdr __free(kfree) = kzalloc(sizeof(*pdr), GFP_KERNEL);
 	if (!pdr)
 		return ERR_PTR(-ENOMEM);
 
@@ -678,7 +710,7 @@ struct pdr_handle *pdr_handle_alloc(void (*status)(int state,
 	if (ret < 0)
 		goto destroy_indack;
 
-	ret = qmi_add_lookup(&pdr->locator_hdl, QMI_SERVICE_ID_SERVREG_LOC, 1, 1);
+	ret = qmi_add_lookup(&pdr->locator_hdl, SERVREG_LOCATOR_SERVICE, 1, 1);
 	if (ret < 0)
 		goto release_qmi_handle;
 

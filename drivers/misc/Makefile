@@ -73,3 +73,14 @@ obj-y				+= amd-sbi/
 obj-$(CONFIG_MISC_RP1)		+= rp1/
 obj-$(CONFIG_INTEL_SSEI)	+= issei/
 obj-$(CONFIG_TC9564_PCI)	+= tc9564-pci.o
+
+# --- KP 5.0 soc-repo additions ---
+obj-y += fl7112/
+obj-y += isl97900_led/
+obj-$(CONFIG_QSEECOM_PROXY) += qseecom_proxy.o
+obj-$(CONFIG_BOOTMARKER_PROXY) += bootmarker_proxy.o
+obj-$(CONFIG_QTI_FASTRPC) += frpc-adsprpc.o
+frpc-adsprpc-objs += fastrpc.o
+obj-$(CONFIG_TPS6286_STEP_DOWN_CONV) += tps6286.o
+obj-$(CONFIG_INA234_CURRENT_MONITOR) += ina234b.o
+obj-$(CONFIG_SLG4DC_SIGNAL_IC) += slg4dc.o

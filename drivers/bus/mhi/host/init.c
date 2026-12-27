@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Copyright (c) 2018-2020, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2018-2021, The Linux Foundation. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  */
 
@@ -13,6 +14,7 @@
 #include <linux/interrupt.h>
 #include <linux/list.h>
 #include <linux/mhi.h>
+#include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
@@ -101,7 +103,7 @@ static ssize_t oem_pk_hash_show(struct device *dev,
 	for (i = 0; i < MHI_MAX_OEM_PK_HASH_SEGMENTS; i++) {
 		ret = mhi_read_reg(mhi_cntrl, mhi_cntrl->bhi, BHI_OEMPKHASH(i), &hash_segment[i]);
 		if (ret) {
-			dev_err(dev, "Could not capture OEM PK HASH\n");
+			MHI_ERR(dev, "Could not capture OEM PK HASH\n");
 			return ret;
 		}
 	}
@@ -175,7 +177,7 @@ static int mhi_alloc_aligned_ring(struct mhi_controller *mhi_cntrl,
 	return 0;
 }
 
-static void mhi_deinit_free_irq(struct mhi_controller *mhi_cntrl)
+void mhi_deinit_free_irq(struct mhi_controller *mhi_cntrl)
 {
 	int i;
 	struct mhi_event *mhi_event = mhi_cntrl->mhi_event;
@@ -190,9 +192,10 @@ static void mhi_deinit_free_irq(struct mhi_controller *mhi_cntrl)
 	free_irq(mhi_cntrl->irq[0], mhi_cntrl);
 }
 
-static int mhi_init_irq_setup(struct mhi_controller *mhi_cntrl)
+int mhi_init_irq_setup(struct mhi_controller *mhi_cntrl)
 {
 	struct mhi_event *mhi_event = mhi_cntrl->mhi_event;
+	struct device *dev = &mhi_cntrl->mhi_dev->dev;
 	unsigned long irq_flags = IRQF_SHARED | IRQF_NO_SUSPEND;
 	int i, ret;
 
@@ -219,7 +222,7 @@ static int mhi_init_irq_setup(struct mhi_controller *mhi_cntrl)
 			continue;
 
 		if (mhi_event->irq >= mhi_cntrl->nr_irqs) {
-			dev_err(mhi_cntrl->cntrl_dev, "irq %d not available for event ring\n",
+			MHI_ERR(dev, "irq %d not available for event ring\n",
 				mhi_event->irq);
 			ret = -EINVAL;
 			goto error_request;
@@ -230,7 +233,7 @@ static int mhi_init_irq_setup(struct mhi_controller *mhi_cntrl)
 				  irq_flags,
 				  "mhi", mhi_event);
 		if (ret) {
-			dev_err(mhi_cntrl->cntrl_dev, "Error requesting irq:%d for ev:%d\n",
+			MHI_ERR(dev, "Error requesting irq:%d for ev:%d\n",
 				mhi_cntrl->irq[mhi_event->irq], i);
 			goto error_request;
 		}
@@ -252,7 +255,7 @@ error_request:
 	return ret;
 }
 
-static void mhi_deinit_dev_ctxt(struct mhi_controller *mhi_cntrl)
+void mhi_deinit_dev_ctxt(struct mhi_controller *mhi_cntrl)
 {
 	int i;
 	struct mhi_ctxt *mhi_ctxt = mhi_cntrl->mhi_ctxt;
@@ -297,7 +300,7 @@ static void mhi_deinit_dev_ctxt(struct mhi_controller *mhi_cntrl)
 	mhi_cntrl->mhi_ctxt = NULL;
 }
 
-static int mhi_init_dev_ctxt(struct mhi_controller *mhi_cntrl)
+int mhi_init_dev_ctxt(struct mhi_controller *mhi_cntrl)
 {
 	struct mhi_ctxt *mhi_ctxt;
 	struct mhi_chan_ctxt *chan_ctxt;
@@ -312,7 +315,7 @@ static int mhi_init_dev_ctxt(struct mhi_controller *mhi_cntrl)
 	atomic_set(&mhi_cntrl->dev_wake, 0);
 	atomic_set(&mhi_cntrl->pending_pkts, 0);
 
-	mhi_ctxt = kzalloc_obj(*mhi_ctxt);
+	mhi_ctxt = kzalloc(sizeof(*mhi_ctxt), GFP_KERNEL);
 	if (!mhi_ctxt)
 		return -ENOMEM;
 
@@ -536,7 +539,7 @@ int mhi_init_mmio(struct mhi_controller *mhi_cntrl)
 		{0, 0}
 	};
 
-	dev_dbg(dev, "Initializing MHI registers\n");
+	MHI_VERB(dev, "Initializing MHI registers\n");
 
 	/* Read channel db offset */
 	ret = mhi_get_channel_doorbell_offset(mhi_cntrl, &val);
@@ -561,7 +564,7 @@ int mhi_init_mmio(struct mhi_controller *mhi_cntrl)
 	/* Read event ring db offset */
 	ret = mhi_read_reg(mhi_cntrl, base, ERDBOFF, &val);
 	if (ret) {
-		dev_err(dev, "Unable to read ERDBOFF register\n");
+		MHI_ERR(dev, "Unable to read ERDBOFF register\n");
 		return -EIO;
 	}
 
@@ -591,16 +594,18 @@ int mhi_init_mmio(struct mhi_controller *mhi_cntrl)
 	ret = mhi_write_reg_field(mhi_cntrl, base, MHICFG, MHICFG_NER_MASK,
 				  mhi_cntrl->total_ev_rings);
 	if (ret) {
-		dev_err(dev, "Unable to write MHICFG register\n");
+		MHI_ERR(dev, "Unable to write MHICFG register\n");
 		return ret;
 	}
 
 	ret = mhi_write_reg_field(mhi_cntrl, base, MHICFG, MHICFG_NHWER_MASK,
 				  mhi_cntrl->hw_ev_rings);
 	if (ret) {
-		dev_err(dev, "Unable to write MHICFG register\n");
+		MHI_ERR(dev, "Unable to write MHICFG register\n");
 		return ret;
 	}
+
+	mhi_misc_init_mmio(mhi_cntrl);
 
 	return 0;
 }
@@ -698,7 +703,8 @@ static int parse_ev_cfg(struct mhi_controller *mhi_cntrl,
 
 	num = config->num_events;
 	mhi_cntrl->total_ev_rings = num;
-	mhi_cntrl->mhi_event = kzalloc_objs(*mhi_cntrl->mhi_event, num);
+	mhi_cntrl->mhi_event = kcalloc(num, sizeof(*mhi_cntrl->mhi_event),
+				       GFP_KERNEL);
 	if (!mhi_cntrl->mhi_event)
 		return -ENOMEM;
 
@@ -716,7 +722,7 @@ static int parse_ev_cfg(struct mhi_controller *mhi_cntrl,
 			/* This event ring has a dedicated channel */
 			mhi_event->chan = event_cfg->channel;
 			if (mhi_event->chan >= mhi_cntrl->max_chan) {
-				dev_err(dev,
+				MHI_ERR(dev,
 					"Event Ring channel not available\n");
 				goto error_ev_cfg;
 			}
@@ -725,8 +731,7 @@ static int parse_ev_cfg(struct mhi_controller *mhi_cntrl,
 				&mhi_cntrl->mhi_chan[mhi_event->chan];
 		}
 
-		/* Priority is fixed to 1 for now */
-		mhi_event->priority = 1;
+		mhi_event->priority = event_cfg->priority;
 
 		mhi_event->db_cfg.brstmode = event_cfg->mode;
 		if (MHI_INVALID_BRSTMODE(mhi_event->db_cfg.brstmode))
@@ -746,8 +751,14 @@ static int parse_ev_cfg(struct mhi_controller *mhi_cntrl,
 		case MHI_ER_CTRL:
 			mhi_event->process_event = mhi_process_ctrl_ev_ring;
 			break;
+		case MHI_ER_BW_SCALE:
+			mhi_event->process_event = mhi_process_misc_bw_ev_ring;
+			break;
+		case MHI_ER_TIMESYNC:
+			mhi_event->process_event = mhi_process_misc_tsync_ev_ring;
+			break;
 		default:
-			dev_err(dev, "Event Ring type not supported\n");
+			MHI_ERR(dev, "Event Ring type not supported\n");
 			goto error_ev_cfg;
 		}
 
@@ -800,7 +811,7 @@ static int parse_ch_cfg(struct mhi_controller *mhi_cntrl,
 
 		chan = ch_cfg->num;
 		if (chan >= mhi_cntrl->max_chan) {
-			dev_err(dev, "Channel %d not available\n", chan);
+			MHI_ERR(dev, "Channel %d not available\n", chan);
 			goto error_chan_cfg;
 		}
 
@@ -839,7 +850,17 @@ static int parse_ch_cfg(struct mhi_controller *mhi_cntrl,
 		mhi_chan->lpm_notify = ch_cfg->lpm_notify;
 		mhi_chan->offload_ch = ch_cfg->offload_channel;
 		mhi_chan->db_cfg.reset_req = ch_cfg->doorbell_mode_switch;
+		mhi_chan->pre_alloc = ch_cfg->auto_queue;
 		mhi_chan->wake_capable = ch_cfg->wake_capable;
+
+		/*
+		 * If MHI host allocates buffers, then the channel direction
+		 * should be DMA_FROM_DEVICE
+		 */
+		if (mhi_chan->pre_alloc && mhi_chan->dir != DMA_FROM_DEVICE) {
+			MHI_ERR(dev, "Invalid channel configuration\n");
+			goto error_chan_cfg;
+		}
 
 		/*
 		 * Bi-directional and direction less channel must be an
@@ -847,14 +868,14 @@ static int parse_ch_cfg(struct mhi_controller *mhi_cntrl,
 		 */
 		if ((mhi_chan->dir == DMA_BIDIRECTIONAL ||
 		     mhi_chan->dir == DMA_NONE) && !mhi_chan->offload_ch) {
-			dev_err(dev, "Invalid channel configuration\n");
+			MHI_ERR(dev, "Invalid channel configuration\n");
 			goto error_chan_cfg;
 		}
 
 		if (!mhi_chan->offload_ch) {
 			mhi_chan->db_cfg.brstmode = ch_cfg->doorbell;
 			if (MHI_INVALID_BRSTMODE(mhi_chan->db_cfg.brstmode)) {
-				dev_err(dev, "Invalid Door bell mode\n");
+				MHI_ERR(dev, "Invalid Door bell mode\n");
 				goto error_chan_cfg;
 			}
 		}
@@ -897,6 +918,14 @@ static int parse_config(struct mhi_controller *mhi_cntrl,
 	if (!mhi_cntrl->timeout_ms)
 		mhi_cntrl->timeout_ms = MHI_TIMEOUT_MS;
 
+	mhi_cntrl->rddm_timeout_us = RDDM_TIMEOUT_US;
+	if (config->rddm_timeout_us &&
+		       config->rddm_timeout_us <= RDDM_MAX_TIMEOUT_US)
+		mhi_cntrl->rddm_timeout_us = config->rddm_timeout_us;
+
+	if (config->bhie_offset)
+		mhi_cntrl->bhie = mhi_cntrl->regs + config->bhie_offset;
+
 	mhi_cntrl->ready_timeout_ms = config->ready_timeout_ms;
 	mhi_cntrl->bounce_buf = config->use_bounce_buf;
 	mhi_cntrl->buffer_len = config->buf_len;
@@ -923,6 +952,7 @@ int mhi_register_controller(struct mhi_controller *mhi_cntrl,
 	struct mhi_chan *mhi_chan;
 	struct mhi_cmd *mhi_cmd;
 	struct mhi_device *mhi_dev;
+	struct device *dev;
 	int ret, i;
 
 	if (!mhi_cntrl || !mhi_cntrl->cntrl_dev || !mhi_cntrl->regs ||
@@ -932,11 +962,16 @@ int mhi_register_controller(struct mhi_controller *mhi_cntrl,
 	    !mhi_cntrl->irq || !mhi_cntrl->reg_len)
 		return -EINVAL;
 
+	/* Initialise BHI and BHIe Offsets*/
+	mhi_cntrl->bhi = NULL;
+	mhi_cntrl->bhie = NULL;
+
 	ret = parse_config(mhi_cntrl, config);
 	if (ret)
 		return -EINVAL;
 
-	mhi_cntrl->mhi_cmd = kzalloc_objs(*mhi_cntrl->mhi_cmd, NR_OF_CMD_RINGS);
+	mhi_cntrl->mhi_cmd = kcalloc(NR_OF_CMD_RINGS,
+				     sizeof(*mhi_cntrl->mhi_cmd), GFP_KERNEL);
 	if (!mhi_cntrl->mhi_cmd) {
 		ret = -ENOMEM;
 		goto err_free_event;
@@ -969,11 +1004,13 @@ int mhi_register_controller(struct mhi_controller *mhi_cntrl,
 
 		mhi_event->mhi_cntrl = mhi_cntrl;
 		spin_lock_init(&mhi_event->lock);
-		if (mhi_event->data_type == MHI_ER_CTRL)
-			tasklet_init(&mhi_event->task, mhi_ctrl_ev_task,
-				     (ulong)mhi_event);
+
+		if (mhi_event->priority == MHI_ER_PRIORITY_HI_SLEEP)
+			INIT_WORK(&mhi_event->work, mhi_process_ev_work);
 		else
-			tasklet_init(&mhi_event->task, mhi_ev_task,
+			tasklet_init(&mhi_event->task,
+				     (mhi_event->data_type == MHI_ER_CTRL) ?
+				     mhi_ctrl_ev_task : mhi_ev_task,
 				     (ulong)mhi_event);
 	}
 
@@ -1022,26 +1059,45 @@ int mhi_register_controller(struct mhi_controller *mhi_cntrl,
 	/* Init wakeup source */
 	device_init_wakeup(&mhi_dev->dev, true);
 
+	mhi_cntrl->mhi_dev = mhi_dev;
+
+	dev = &mhi_cntrl->mhi_dev->dev;
+
+	ret = mhi_misc_register_controller(mhi_cntrl);
+	if (ret) {
+		dev_err(mhi_cntrl->cntrl_dev,
+			"Could not enable miscellaneous features\n");
+		mhi_cntrl->mhi_dev = NULL;
+		goto err_ida_free;
+	}
+
 	ret = device_add(&mhi_dev->dev);
 	if (ret)
-		goto err_release_dev;
+		goto err_misc_release;
 
 	if (mhi_cntrl->edl_trigger) {
 		ret = sysfs_create_file(&mhi_dev->dev.kobj, &dev_attr_trigger_edl.attr);
 		if (ret)
-			goto err_del_dev;
+			goto err_release_dev;
 	}
+
+	ret = mhi_misc_sysfs_create(mhi_cntrl);
+	if (ret)
+		goto err_release_dev;
 
 	mhi_cntrl->mhi_dev = mhi_dev;
 
 	mhi_create_debugfs(mhi_cntrl);
 
+	MHI_VERB(dev, "RDDM timeout value, rddm_timeout_us = %x\n",
+					mhi_cntrl->rddm_timeout_us);
+
 	return 0;
 
-err_del_dev:
-	device_del(&mhi_dev->dev);
 err_release_dev:
-	put_device(&mhi_dev->dev);
+	device_del(&mhi_dev->dev);
+err_misc_release:
+	mhi_misc_unregister_controller(mhi_cntrl);
 error_setup_irq:
 	mhi_deinit_free_irq(mhi_cntrl);
 err_ida_free:
@@ -1065,6 +1121,17 @@ void mhi_unregister_controller(struct mhi_controller *mhi_cntrl)
 	unsigned int i;
 
 	mhi_deinit_free_irq(mhi_cntrl);
+	mhi_misc_unregister_controller(mhi_cntrl);
+	mhi_misc_sysfs_destroy(mhi_cntrl);
+
+	/* Free the memory controller wanted to preserve for BHIe images */
+	if (mhi_cntrl->img_pre_alloc) {
+		mhi_cntrl->img_pre_alloc = false;
+		if (mhi_cntrl->fbc_image)
+			mhi_free_bhie_table(mhi_cntrl, &mhi_cntrl->fbc_image);
+		if (mhi_cntrl->rddm_image)
+			mhi_free_bhie_table(mhi_cntrl, &mhi_cntrl->rddm_image);
+	}
 	mhi_destroy_debugfs(mhi_cntrl);
 
 	if (mhi_cntrl->edl_trigger)
@@ -1094,7 +1161,7 @@ struct mhi_controller *mhi_alloc_controller(void)
 {
 	struct mhi_controller *mhi_cntrl;
 
-	mhi_cntrl = kzalloc_obj(*mhi_cntrl);
+	mhi_cntrl = kzalloc(sizeof(*mhi_cntrl), GFP_KERNEL);
 
 	return mhi_cntrl;
 }
@@ -1109,7 +1176,7 @@ EXPORT_SYMBOL_GPL(mhi_free_controller);
 int mhi_prepare_for_power_up(struct mhi_controller *mhi_cntrl)
 {
 	struct device *dev = &mhi_cntrl->mhi_dev->dev;
-	u32 bhi_off, bhie_off;
+	u32 bhi_off, bhie_off, offset;
 	int ret;
 
 	mutex_lock(&mhi_cntrl->pm_mutex);
@@ -1120,28 +1187,28 @@ int mhi_prepare_for_power_up(struct mhi_controller *mhi_cntrl)
 
 	ret = mhi_read_reg(mhi_cntrl, mhi_cntrl->regs, BHIOFF, &bhi_off);
 	if (ret) {
-		dev_err(dev, "Error getting BHI offset\n");
+		MHI_ERR(dev, "Error getting BHI offset\n");
 		goto error_reg_offset;
 	}
 
 	if (bhi_off >= mhi_cntrl->reg_len) {
-		dev_err(dev, "BHI offset: 0x%x is out of range: 0x%zx\n",
+		MHI_ERR(dev, "BHI offset: 0x%x is out of range: 0x%zx\n",
 			bhi_off, mhi_cntrl->reg_len);
 		ret = -ERANGE;
 		goto error_reg_offset;
 	}
 	mhi_cntrl->bhi = mhi_cntrl->regs + bhi_off;
 
-	if (mhi_cntrl->fbc_download || mhi_cntrl->rddm_size || mhi_cntrl->seg_len) {
+	if (!mhi_cntrl->bhie && (mhi_cntrl->fbc_download || mhi_cntrl->rddm_size)) {
 		ret = mhi_read_reg(mhi_cntrl, mhi_cntrl->regs, BHIEOFF,
 				   &bhie_off);
 		if (ret) {
-			dev_err(dev, "Error getting BHIE offset\n");
+			MHI_ERR(dev, "Error getting BHIE offset\n");
 			goto error_reg_offset;
 		}
 
 		if (bhie_off >= mhi_cntrl->reg_len) {
-			dev_err(dev,
+			MHI_ERR(dev,
 				"BHIe offset: 0x%x is out of range: 0x%zx\n",
 				bhie_off, mhi_cntrl->reg_len);
 			ret = -ERANGE;
@@ -1155,9 +1222,10 @@ int mhi_prepare_for_power_up(struct mhi_controller *mhi_cntrl)
 		 * This controller supports RDDM, so we need to manually clear
 		 * BHIE RX registers since POR values are undefined.
 		 */
-		memset_io(mhi_cntrl->bhie + BHIE_RXVECADDR_LOW_OFFS,
-			  0, BHIE_RXVECSTATUS_OFFS - BHIE_RXVECADDR_LOW_OFFS +
-			  4);
+		for (offset = BHIE_RXVECADDR_LOW_OFFS;
+			offset <= BHIE_RXVECSTATUS_OFFS; offset += sizeof(u32))
+			mhi_write_reg(mhi_cntrl, mhi_cntrl->bhie, offset, 0);
+
 		/*
 		 * Allocate RDDM table for debugging purpose if specified
 		 */
@@ -1168,7 +1236,7 @@ int mhi_prepare_for_power_up(struct mhi_controller *mhi_cntrl)
 					       mhi_cntrl->rddm_image);
 			if (ret) {
 				mhi_free_bhie_table(mhi_cntrl,
-						    mhi_cntrl->rddm_image);
+						    &mhi_cntrl->rddm_image);
 				goto error_reg_offset;
 			}
 		}
@@ -1190,18 +1258,8 @@ EXPORT_SYMBOL_GPL(mhi_prepare_for_power_up);
 
 void mhi_unprepare_after_power_down(struct mhi_controller *mhi_cntrl)
 {
-	if (mhi_cntrl->fbc_image) {
-		mhi_free_bhie_table(mhi_cntrl, mhi_cntrl->fbc_image);
-		mhi_cntrl->fbc_image = NULL;
-	}
-
-	if (mhi_cntrl->rddm_image) {
-		mhi_free_bhie_table(mhi_cntrl, mhi_cntrl->rddm_image);
-		mhi_cntrl->rddm_image = NULL;
-	}
-
-	mhi_cntrl->bhi = NULL;
-	mhi_cntrl->bhie = NULL;
+	if (mhi_cntrl->rddm_image)
+		mhi_free_bhie_table(mhi_cntrl, &mhi_cntrl->rddm_image);
 
 	mhi_deinit_dev_ctxt(mhi_cntrl);
 }
@@ -1231,7 +1289,7 @@ struct mhi_device *mhi_alloc_device(struct mhi_controller *mhi_cntrl)
 	struct mhi_device *mhi_dev;
 	struct device *dev;
 
-	mhi_dev = kzalloc_obj(*mhi_dev);
+	mhi_dev = kzalloc(sizeof(*mhi_dev), GFP_KERNEL);
 	if (!mhi_dev)
 		return ERR_PTR(-ENOMEM);
 
@@ -1254,7 +1312,7 @@ struct mhi_device *mhi_alloc_device(struct mhi_controller *mhi_cntrl)
 	return mhi_dev;
 }
 
-static int mhi_probe(struct device *dev)
+static int mhi_driver_probe(struct device *dev)
 {
 	struct mhi_device *mhi_dev = to_mhi_device(dev);
 	struct mhi_controller *mhi_cntrl = mhi_dev->mhi_cntrl;
@@ -1330,7 +1388,7 @@ exit_probe:
 	return ret;
 }
 
-static void mhi_remove(struct device *dev)
+static int mhi_driver_remove(struct device *dev)
 {
 	struct mhi_device *mhi_dev = to_mhi_device(dev);
 	struct mhi_driver *mhi_drv = to_mhi_driver(dev->driver);
@@ -1344,7 +1402,7 @@ static void mhi_remove(struct device *dev)
 
 	/* Skip if it is a controller device */
 	if (mhi_dev->dev_type == MHI_DEVICE_CONTROLLER)
-		return;
+		return 0;
 
 	/* Reset both channels */
 	for (dir = 0; dir < 2; dir++) {
@@ -1396,6 +1454,8 @@ static void mhi_remove(struct device *dev)
 
 	while (mhi_dev->dev_wake)
 		mhi_device_put(mhi_dev);
+
+	return 0;
 }
 
 int __mhi_driver_register(struct mhi_driver *mhi_drv, struct module *owner)
@@ -1407,6 +1467,8 @@ int __mhi_driver_register(struct mhi_driver *mhi_drv, struct module *owner)
 
 	driver->bus = &mhi_bus_type;
 	driver->owner = owner;
+	driver->probe = mhi_driver_probe;
+	driver->remove = mhi_driver_remove;
 
 	return driver_register(driver);
 }
@@ -1448,24 +1510,24 @@ static int mhi_match(struct device *dev, const struct device_driver *drv)
 	return 0;
 };
 
-const struct bus_type mhi_bus_type = {
+struct bus_type mhi_bus_type = {
 	.name = "mhi",
 	.dev_name = "mhi",
 	.match = mhi_match,
 	.uevent = mhi_uevent,
-	.probe = mhi_probe,
-	.remove = mhi_remove,
 	.dev_groups = mhi_dev_groups,
 };
 
 static int __init mhi_init(void)
 {
+	mhi_misc_init();
 	mhi_debugfs_init();
 	return bus_register(&mhi_bus_type);
 }
 
 static void __exit mhi_exit(void)
 {
+	mhi_misc_exit();
 	mhi_debugfs_exit();
 	bus_unregister(&mhi_bus_type);
 }

@@ -11,3 +11,6 @@ obj-$(CONFIG_CRYPTO)	+= crypto/
 
 # for cleaning
 subdir- += boot
+
+# --- KP 5.0 soc-repo additions ---
+obj-$(CONFIG_GUNYAH)	+= gunyah/

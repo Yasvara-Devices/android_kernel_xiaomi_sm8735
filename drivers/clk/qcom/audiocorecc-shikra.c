@@ -4,9 +4,13 @@
  */
 
 #include <linux/clk-provider.h>
+#include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
+#include <linux/pm_runtime.h>
+#include <linux/pm_clock.h>
 
 #include <dt-bindings/clock/qcom,shikra-audiocorecc.h>
 
@@ -19,19 +23,18 @@
 #include "clk-regmap-mux.h"
 #include "common.h"
 #include "reset.h"
+#include "vdd-level-monaco.h"
 
-enum {
-	DT_BI_TCXO,
-	DT_SLEEP_CLK,
-	DT_AUD_REF_CLK_SRC,
+static DEFINE_VDD_REGULATORS(vdd_cx, VDD_NOMINAL + 1, 1, vdd_corner);
+
+static struct clk_vdd_class *audio_core_cc_shikra_regulators[] = {
+	&vdd_cx,
 };
 
 enum {
-	P_AUD_REF_CLK_SRC,
+	P_BI_TCXO,
 	P_AUDIO_CORE_CC_DIG_PLL_OUT_AUX,
 	P_AUDIO_CORE_CC_DIG_PLL_OUT_AUX2,
-	P_BI_TCXO,
-	P_SLEEP_CLK,
 };
 
 static const struct pll_vco spark_vco[] = {
@@ -56,7 +59,6 @@ static const struct alpha_pll_config audio_core_cc_dig_pll_config = {
 
 static struct clk_alpha_pll audio_core_cc_dig_pll = {
 	.offset = 0x0,
-	.config = &audio_core_cc_dig_pll_config,
 	.vco_table = spark_vco,
 	.num_vco = ARRAY_SIZE(spark_vco),
 	.regs = clk_alpha_pll_regs[CLK_ALPHA_PLL_TYPE_DEFAULT],
@@ -64,10 +66,17 @@ static struct clk_alpha_pll audio_core_cc_dig_pll = {
 		.hw.init = &(const struct clk_init_data) {
 			.name = "audio_core_cc_dig_pll",
 			.parent_data = &(const struct clk_parent_data) {
-				.index = DT_BI_TCXO,
+				.fw_name = "bi_tcxo",
 			},
 			.num_parents = 1,
 			.ops = &clk_alpha_pll_fixed_ops,
+		},
+		.vdd_data = {
+			.vdd_class = &vdd_cx,
+			.num_rate_max = VDD_NUM,
+			.rate_max = (unsigned long[VDD_NUM]) {
+				[VDD_MIN] = 1000000000,
+				[VDD_NOMINAL] = 2000000000},
 		},
 	},
 };
@@ -77,7 +86,7 @@ static struct clk_fixed_factor audio_core_cc_dig_pll_out_aux = {
 	.div = 5,
 	.hw.init = &(struct clk_init_data) {
 		.name = "audio_core_cc_dig_pll_out_aux",
-		.parent_data = &(const struct clk_parent_data) {
+		.parent_data = &(const struct clk_parent_data){
 			.hw = &audio_core_cc_dig_pll.clkr.hw,
 		},
 		.num_parents = 1,
@@ -91,7 +100,7 @@ static struct clk_fixed_factor audio_core_cc_dig_pll_out_aux2 = {
 	.div = 2,
 	.hw.init = &(struct clk_init_data) {
 		.name = "audio_core_cc_dig_pll_out_aux2",
-		.parent_data = &(const struct clk_parent_data) {
+		.parent_data = &(const struct clk_parent_data){
 			.hw = &audio_core_cc_dig_pll.clkr.hw,
 		},
 		.num_parents = 1,
@@ -102,16 +111,12 @@ static struct clk_fixed_factor audio_core_cc_dig_pll_out_aux2 = {
 
 static const struct parent_map audio_core_cc_parent_map_0[] = {
 	{ P_BI_TCXO, 0 },
-	{ P_AUD_REF_CLK_SRC, 1 },
-	{ P_SLEEP_CLK, 2 },
 	{ P_AUDIO_CORE_CC_DIG_PLL_OUT_AUX, 4 },
 	{ P_AUDIO_CORE_CC_DIG_PLL_OUT_AUX2, 6 },
 };
 
 static const struct clk_parent_data audio_core_cc_parent_data_0[] = {
-	{ .index = DT_BI_TCXO },
-	{ .index = DT_AUD_REF_CLK_SRC },
-	{ .index = DT_SLEEP_CLK },
+	{ .fw_name = "bi_tcxo" },
 	{ .hw = &audio_core_cc_dig_pll_out_aux.hw },
 	{ .hw = &audio_core_cc_dig_pll_out_aux2.hw },
 };
@@ -141,13 +146,22 @@ static struct clk_rcg2 audio_core_cc_aif_if0_clk_src = {
 	.hid_width = 5,
 	.parent_map = audio_core_cc_parent_map_0,
 	.freq_tbl = ftbl_audio_core_cc_aif_if0_clk_src,
-	.hw_clk_ctrl = true,
+	.enable_safe_config = true,
+	.flags = HW_CLK_CTRL_MODE,
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "audio_core_cc_aif_if0_clk_src",
 		.parent_data = audio_core_cc_parent_data_0,
 		.num_parents = ARRAY_SIZE(audio_core_cc_parent_data_0),
 		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_rcg2_shared_ops,
+		.ops = &clk_rcg2_ops,
+	},
+	.clkr.vdd_data = {
+		.vdd_class = &vdd_cx,
+		.num_rate_max = VDD_NUM,
+		.rate_max = (unsigned long[VDD_NUM]) {
+			[VDD_LOWER] = 6144000,
+			[VDD_LOW] = 12288000,
+			[VDD_NOMINAL] = 24576000},
 	},
 };
 
@@ -157,13 +171,22 @@ static struct clk_rcg2 audio_core_cc_aif_if1_clk_src = {
 	.hid_width = 5,
 	.parent_map = audio_core_cc_parent_map_0,
 	.freq_tbl = ftbl_audio_core_cc_aif_if0_clk_src,
-	.hw_clk_ctrl = true,
+	.enable_safe_config = true,
+	.flags = HW_CLK_CTRL_MODE,
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "audio_core_cc_aif_if1_clk_src",
 		.parent_data = audio_core_cc_parent_data_0,
 		.num_parents = ARRAY_SIZE(audio_core_cc_parent_data_0),
 		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_rcg2_shared_ops,
+		.ops = &clk_rcg2_ops,
+	},
+	.clkr.vdd_data = {
+		.vdd_class = &vdd_cx,
+		.num_rate_max = VDD_NUM,
+		.rate_max = (unsigned long[VDD_NUM]) {
+			[VDD_LOWER] = 6144000,
+			[VDD_LOW] = 12288000,
+			[VDD_NOMINAL] = 24576000},
 	},
 };
 
@@ -173,13 +196,22 @@ static struct clk_rcg2 audio_core_cc_aif_if2_clk_src = {
 	.hid_width = 5,
 	.parent_map = audio_core_cc_parent_map_0,
 	.freq_tbl = ftbl_audio_core_cc_aif_if0_clk_src,
-	.hw_clk_ctrl = true,
+	.enable_safe_config = true,
+	.flags = HW_CLK_CTRL_MODE,
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "audio_core_cc_aif_if2_clk_src",
 		.parent_data = audio_core_cc_parent_data_0,
 		.num_parents = ARRAY_SIZE(audio_core_cc_parent_data_0),
 		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_rcg2_shared_ops,
+		.ops = &clk_rcg2_ops,
+	},
+	.clkr.vdd_data = {
+		.vdd_class = &vdd_cx,
+		.num_rate_max = VDD_NUM,
+		.rate_max = (unsigned long[VDD_NUM]) {
+			[VDD_LOWER] = 6144000,
+			[VDD_LOW] = 12288000,
+			[VDD_NOMINAL] = 24576000},
 	},
 };
 
@@ -209,13 +241,22 @@ static struct clk_rcg2 audio_core_cc_aif_if3_clk_src = {
 	.hid_width = 5,
 	.parent_map = audio_core_cc_parent_map_0,
 	.freq_tbl = ftbl_audio_core_cc_aif_if3_clk_src,
-	.hw_clk_ctrl = true,
+	.enable_safe_config = true,
+	.flags = HW_CLK_CTRL_MODE,
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "audio_core_cc_aif_if3_clk_src",
 		.parent_data = audio_core_cc_parent_data_0,
 		.num_parents = ARRAY_SIZE(audio_core_cc_parent_data_0),
 		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_rcg2_shared_ops,
+		.ops = &clk_rcg2_ops,
+	},
+	.clkr.vdd_data = {
+		.vdd_class = &vdd_cx,
+		.num_rate_max = VDD_NUM,
+		.rate_max = (unsigned long[VDD_NUM]) {
+			[VDD_LOWER] = 12288000,
+			[VDD_LOW] = 24576000,
+			[VDD_NOMINAL] = 49152000},
 	},
 };
 
@@ -233,13 +274,22 @@ static struct clk_rcg2 audio_core_cc_aud_dma_clk_src = {
 	.hid_width = 5,
 	.parent_map = audio_core_cc_parent_map_0,
 	.freq_tbl = ftbl_audio_core_cc_aud_dma_clk_src,
-	.hw_clk_ctrl = true,
+	.enable_safe_config = true,
+	.flags = HW_CLK_CTRL_MODE,
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "audio_core_cc_aud_dma_clk_src",
 		.parent_data = audio_core_cc_parent_data_0,
 		.num_parents = ARRAY_SIZE(audio_core_cc_parent_data_0),
 		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_rcg2_shared_ops,
+		.ops = &clk_rcg2_ops,
+	},
+	.clkr.vdd_data = {
+		.vdd_class = &vdd_cx,
+		.num_rate_max = VDD_NUM,
+		.rate_max = (unsigned long[VDD_NUM]) {
+			[VDD_LOWER] = 102400000,
+			[VDD_LOW] = 153600000,
+			[VDD_NOMINAL] = 307200000},
 	},
 };
 
@@ -255,13 +305,23 @@ static struct clk_rcg2 audio_core_cc_bus_clk_src = {
 	.hid_width = 5,
 	.parent_map = audio_core_cc_parent_map_0,
 	.freq_tbl = ftbl_audio_core_cc_bus_clk_src,
-	.hw_clk_ctrl = true,
-	.clkr.hw.init = &(const struct clk_init_data) {
-		.name = "audio_core_cc_bus_clk_src",
-		.parent_data = audio_core_cc_parent_data_0,
-		.num_parents = ARRAY_SIZE(audio_core_cc_parent_data_0),
-		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_rcg2_shared_ops,
+	.enable_safe_config = true,
+	.flags = HW_CLK_CTRL_MODE,
+	.clkr = {
+		.hw.init = &(const struct clk_init_data) {
+			.name = "audio_core_cc_bus_clk_src",
+			.parent_data = audio_core_cc_parent_data_0,
+			.num_parents = ARRAY_SIZE(audio_core_cc_parent_data_0),
+			.flags = CLK_SET_RATE_PARENT,
+			.ops = &clk_rcg2_ops,
+		},
+		.vdd_data = {
+			.vdd_class = &vdd_cx,
+			.num_rate_max = VDD_NUM,
+			.rate_max = (unsigned long[VDD_NUM]) {
+				[VDD_LOWER] = 38400000,
+				[VDD_NOMINAL] = 76800000},
+		},
 	},
 };
 
@@ -271,13 +331,20 @@ static struct clk_rcg2 audio_core_cc_ext_mclka_clk_src = {
 	.hid_width = 5,
 	.parent_map = audio_core_cc_parent_map_0,
 	.freq_tbl = ftbl_audio_core_cc_aif_if0_clk_src,
-	.hw_clk_ctrl = true,
+	.enable_safe_config = true,
+	.flags = HW_CLK_CTRL_MODE,
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "audio_core_cc_ext_mclka_clk_src",
 		.parent_data = audio_core_cc_parent_data_0,
 		.num_parents = ARRAY_SIZE(audio_core_cc_parent_data_0),
 		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_rcg2_shared_ops,
+		.ops = &clk_rcg2_ops,
+	},
+	.clkr.vdd_data = {
+		.vdd_class = &vdd_cx,
+		.num_rate_max = VDD_NUM,
+		.rate_max = (unsigned long[VDD_NUM]) {
+			[VDD_LOWER] = 24576000},
 	},
 };
 
@@ -287,13 +354,20 @@ static struct clk_rcg2 audio_core_cc_ext_mclkb_clk_src = {
 	.hid_width = 5,
 	.parent_map = audio_core_cc_parent_map_0,
 	.freq_tbl = ftbl_audio_core_cc_aif_if0_clk_src,
-	.hw_clk_ctrl = true,
+	.enable_safe_config = true,
+	.flags = HW_CLK_CTRL_MODE,
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "audio_core_cc_ext_mclkb_clk_src",
 		.parent_data = audio_core_cc_parent_data_0,
 		.num_parents = ARRAY_SIZE(audio_core_cc_parent_data_0),
 		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_rcg2_shared_ops,
+		.ops = &clk_rcg2_ops,
+	},
+	.clkr.vdd_data = {
+		.vdd_class = &vdd_cx,
+		.num_rate_max = VDD_NUM,
+		.rate_max = (unsigned long[VDD_NUM]) {
+			[VDD_LOWER] = 24576000},
 	},
 };
 
@@ -311,13 +385,20 @@ static struct clk_rcg2 audio_core_cc_lpaif_pcmoe_clk_src = {
 	.hid_width = 5,
 	.parent_map = audio_core_cc_parent_map_0,
 	.freq_tbl = ftbl_audio_core_cc_lpaif_pcmoe_clk_src,
-	.hw_clk_ctrl = true,
+	.enable_safe_config = true,
+	.flags = HW_CLK_CTRL_MODE,
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "audio_core_cc_lpaif_pcmoe_clk_src",
 		.parent_data = audio_core_cc_parent_data_0,
 		.num_parents = ARRAY_SIZE(audio_core_cc_parent_data_0),
 		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_rcg2_shared_ops,
+		.ops = &clk_rcg2_ops,
+	},
+	.clkr.vdd_data = {
+		.vdd_class = &vdd_cx,
+		.num_rate_max = VDD_NUM,
+		.rate_max = (unsigned long[VDD_NUM]) {
+			[VDD_LOWER] = 61440000},
 	},
 };
 
@@ -333,13 +414,20 @@ static struct clk_rcg2 audio_core_cc_tx_mclk_rcg_clk_src = {
 	.hid_width = 5,
 	.parent_map = audio_core_cc_parent_map_0,
 	.freq_tbl = ftbl_audio_core_cc_tx_mclk_rcg_clk_src,
-	.hw_clk_ctrl = true,
+	.enable_safe_config = true,
+	.flags = HW_CLK_CTRL_MODE,
 	.clkr.hw.init = &(const struct clk_init_data) {
 		.name = "audio_core_cc_tx_mclk_rcg_clk_src",
 		.parent_data = audio_core_cc_parent_data_0,
 		.num_parents = ARRAY_SIZE(audio_core_cc_parent_data_0),
 		.flags = CLK_SET_RATE_PARENT,
-		.ops = &clk_rcg2_shared_ops,
+		.ops = &clk_rcg2_ops,
+	},
+	.clkr.vdd_data = {
+		.vdd_class = &vdd_cx,
+		.num_rate_max = VDD_NUM,
+		.rate_max = (unsigned long[VDD_NUM]) {
+			[VDD_LOWER] = 24576000},
 	},
 };
 
@@ -732,13 +820,22 @@ static struct clk_regmap *audio_core_cc_shikra_clocks[] = {
 	[AUDIO_CORE_CC_TX_MCLK_RCG_CLK_SRC] = &audio_core_cc_tx_mclk_rcg_clk_src.clkr,
 };
 
-static struct clk_alpha_pll *audio_core_cc_shikra_plls[] = {
-	&audio_core_cc_dig_pll,
-};
-
-static const struct qcom_cc_driver_data audio_core_cc_shikra_driver_data = {
-	.alpha_plls = audio_core_cc_shikra_plls,
-	.num_alpha_plls = ARRAY_SIZE(audio_core_cc_shikra_plls),
+static const struct qcom_reset_map audio_core_cc_shikra_resets[] = {
+	[AUDIO_CORE_CC_AIF_IF0_BCR] = { 0x1048 },
+	[AUDIO_CORE_CC_AIF_IF1_BCR] = { 0x10ac },
+	[AUDIO_CORE_CC_AIF_IF2_BCR] = { 0x1110 },
+	[AUDIO_CORE_CC_AIF_IF3_BCR] = { 0x1174 },
+	[AUDIO_CORE_CC_AIF_IF0_CLK_INV_INT] = { 0x3008 },
+	[AUDIO_CORE_CC_AIF_IF1_CLK_INV_INT] = { 0x3014 },
+	[AUDIO_CORE_CC_AIF_IF2_CLK_INV_INT] = { 0x3020 },
+	[AUDIO_CORE_CC_AIF_IF3_CLK_INV_INT] = { 0x3038 },
+	[AUDIO_CORE_CC_AUDIO_CORE_HM_AUD_DMA_BCR] = { 0x1024 },
+	[AUDIO_CORE_CC_AUDIO_CORE_HM_BUS_CLK_BCR] = { 0x1004 },
+	[AUDIO_CORE_CC_CODEC_MCLK_BCR] = { 0x1278 },
+	[AUDIO_CORE_CC_EXT_MCLKA_BCR] = { 0x1238 },
+	[AUDIO_CORE_CC_EXT_MCLKB_BCR] = { 0x1258 },
+	[AUDIO_CORE_CC_IM_SLEEP_CLK_BCR] = { 0x12c8 },
+	[AUDIO_CORE_CC_PCM_DATA_OE_BCR] = { 0x12a8 },
 };
 
 static const struct regmap_config audio_core_cc_shikra_regmap_config = {
@@ -749,51 +846,79 @@ static const struct regmap_config audio_core_cc_shikra_regmap_config = {
 	.fast_io = true,
 };
 
-static const struct qcom_reset_map audio_core_csr_shikra_resets[] = {
-	[AUDIO_CORE_CSR_RX_SWR_CGCR] = { 0x1c, 1 },
-	[AUDIO_CORE_CSR_TX_SWR_CGCR] = { 0x30, 1 },
-};
-
-static const struct regmap_config audio_core_csr_shikra_regmap_config = {
-	.name = "audio_core_cc_shikra_reset",
-	.reg_bits = 32,
-	.reg_stride = 4,
-	.val_bits = 32,
-	.fast_io = true,
-	.max_register = 0x34,
-};
-
-static const struct qcom_cc_desc audio_core_csr_shikra_desc = {
-	.config = &audio_core_csr_shikra_regmap_config,
-	.resets = audio_core_csr_shikra_resets,
-	.num_resets = ARRAY_SIZE(audio_core_csr_shikra_resets),
-};
-
 static const struct qcom_cc_desc audio_core_cc_shikra_desc = {
 	.config = &audio_core_cc_shikra_regmap_config,
 	.clk_hws = audio_core_cc_shikra_hws,
 	.num_clk_hws = ARRAY_SIZE(audio_core_cc_shikra_hws),
 	.clks = audio_core_cc_shikra_clocks,
 	.num_clks = ARRAY_SIZE(audio_core_cc_shikra_clocks),
-	.driver_data = &audio_core_cc_shikra_driver_data,
+	.resets = audio_core_cc_shikra_resets,
+	.num_resets = ARRAY_SIZE(audio_core_cc_shikra_resets),
+	.clk_regulators = audio_core_cc_shikra_regulators,
+	.num_clk_regulators = ARRAY_SIZE(audio_core_cc_shikra_regulators),
 };
 
 static const struct of_device_id audio_core_cc_shikra_match_table[] = {
-	{ .compatible = "qcom,shikra-audiocorecc", .data = &audio_core_cc_shikra_desc },
-	{ .compatible = "qcom,shikra-audiocore-csr", .data = &audio_core_csr_shikra_desc },
+	{ .compatible = "qcom,shikra-audiocorecc" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, audio_core_cc_shikra_match_table);
 
 static int audio_core_cc_shikra_probe(struct platform_device *pdev)
 {
-	const struct qcom_cc_desc *desc;
+	struct regmap *regmap;
+	int ret;
 
-	desc = device_get_match_data(&pdev->dev);
-	if (!desc)
-		return -EINVAL;
+	pm_runtime_enable(&pdev->dev);
 
-	return qcom_cc_probe(pdev, desc);
+	ret = devm_pm_clk_create(&pdev->dev);
+	if (ret)
+		return ret;
+
+	ret = pm_clk_add(&pdev->dev, "lpass_config_clk");
+	if (ret < 0) {
+		dev_err(&pdev->dev, "failed to acquire gcc lpass_config clock\n");
+		return ret;
+	}
+
+	ret = pm_clk_add(&pdev->dev, "lpass_core_axim_clk");
+	if (ret < 0) {
+		dev_err(&pdev->dev, "failed to acquire gcc lpass_core_axim clock\n");
+		return ret;
+	}
+
+	ret = pm_runtime_get_sync(&pdev->dev);
+	if (ret)
+		return ret;
+
+	regmap = qcom_cc_map(pdev, &audio_core_cc_shikra_desc);
+	if (IS_ERR(regmap)) {
+		ret = PTR_ERR(regmap);
+		goto err_put_rpm;
+	}
+
+	clk_alpha_pll_configure(&audio_core_cc_dig_pll, regmap, &audio_core_cc_dig_pll_config);
+
+	ret = qcom_cc_really_probe(&pdev->dev, &audio_core_cc_shikra_desc, regmap);
+	if (ret) {
+		dev_err_probe(&pdev->dev, ret, "Failed to register AUDIO CORE CC clocks\n");
+		goto err_put_rpm;
+	}
+
+	dev_info(&pdev->dev, "Registered AUDIO CORE CC clocks\n");
+
+err_put_rpm:
+	pm_runtime_put_sync(&pdev->dev);
+	return ret;
+}
+
+static const struct dev_pm_ops audiocorecc_shikra_pm_ops = {
+	SET_RUNTIME_PM_OPS(pm_clk_suspend, pm_clk_resume, NULL)
+};
+
+static void audio_core_cc_shikra_sync_state(struct device *dev)
+{
+	qcom_cc_sync_state(dev, &audio_core_cc_shikra_desc);
 }
 
 static struct platform_driver audio_core_cc_shikra_driver = {
@@ -801,6 +926,8 @@ static struct platform_driver audio_core_cc_shikra_driver = {
 	.driver = {
 		.name = "audiocorecc-shikra",
 		.of_match_table = audio_core_cc_shikra_match_table,
+		.pm = &audiocorecc_shikra_pm_ops,
+		.sync_state = audio_core_cc_shikra_sync_state,
 	},
 };
 

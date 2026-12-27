@@ -94,3 +94,6 @@ obj-$(CONFIG_EDAC_LOONGSON)		+= loongson_edac.o
 obj-$(CONFIG_EDAC_VERSALNET)		+= versalnet_edac.o
 obj-$(CONFIG_EDAC_CORTEX_A72)		+= a72_edac.o
 obj-$(CONFIG_EDAC_DUMMY)		+= dummy_edac.o
+
+# --- KP 5.0 soc-repo additions ---
+obj-$(CONFIG_EDAC_KRYO_ARM64) += kryo_arm64_edac.o

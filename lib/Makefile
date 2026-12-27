@@ -350,3 +350,6 @@ CONTEXT_ANALYSIS_test_context-analysis.o := y
 obj-$(CONFIG_CONTEXT_ANALYSIS_TEST) += test_context-analysis.o
 
 subdir-$(CONFIG_FORTIFY_SOURCE) += test_fortify
+
+# --- KP 5.0 soc-repo additions ---
+obj-$(CONFIG_TEST_USER_COPY) += test_user_copy.o

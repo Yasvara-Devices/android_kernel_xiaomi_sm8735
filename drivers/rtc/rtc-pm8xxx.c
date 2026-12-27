@@ -4,8 +4,8 @@
  *
  * Copyright (c) 2010-2011, Code Aurora Forum. All rights reserved.
  * Copyright (c) 2023, Linaro Limited
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
-#include <linux/efi.h>
 #include <linux/of.h>
 #include <linux/module.h>
 #include <linux/nvmem-consumer.h>
@@ -18,8 +18,7 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/unaligned.h>
-
-#include <asm/byteorder.h>
+#include <linux/suspend.h>
 
 /* RTC_CTRL register bit fields */
 #define PM8xxx_RTC_ENABLE		BIT(7)
@@ -27,6 +26,12 @@
 #define PM8xxx_RTC_ALARM_ENABLE		BIT(7)
 
 #define NUM_8_BIT_RTC_REGS		0x4
+
+#define RTC_SEC_TO_MSEC(s)	((s) * 1000ULL)
+
+/* Values used for conversion to milli-seconds */
+#define RTC_MS_TICKS_MAX		1023
+#define RTC_MS_TIME_MAX			999
 
 /**
  * struct pm8xxx_rtc_regs - describe RTC registers per PMIC versions
@@ -37,6 +42,7 @@
  * @alarm_ctrl2:	address of alarm control2 register
  * @alarm_rw:		base address of alarm read-write registers
  * @alarm_en:		alarm enable mask
+ * @read_ms:		base address of milli-second read registers
  */
 struct pm8xxx_rtc_regs {
 	unsigned int ctrl;
@@ -46,126 +52,34 @@ struct pm8xxx_rtc_regs {
 	unsigned int alarm_ctrl2;
 	unsigned int alarm_rw;
 	unsigned int alarm_en;
+	unsigned int read_ms;
 };
-
-struct qcom_uefi_rtc_info {
-	__le32	offset_gps;
-	u8	reserved[8];
-} __packed;
 
 /**
  * struct pm8xxx_rtc -  RTC driver internal structure
  * @rtc:		RTC device
  * @regmap:		regmap used to access registers
  * @allow_set_time:	whether the time can be set
- * @use_uefi:		use UEFI variable as fallback for offset
- * @alarm_irq:		alarm irq number
+ * @no_alarm:		whether the alarm irq is owned by this device
+ * @alarm_irq:		alarm irq number, -1 if @no_alarm is set
+ * @alarm_irq_requested: whether @alarm_irq is currently requested
  * @regs:		register description
  * @dev:		device structure
- * @rtc_info:		qcom uefi rtc-info structure
  * @nvmem_cell:		nvmem cell for offset
  * @offset:		offset from epoch in seconds
- * @offset_dirty:	offset needs to be stored on shutdown
  */
 struct pm8xxx_rtc {
 	struct rtc_device *rtc;
 	struct regmap *regmap;
 	bool allow_set_time;
-	bool use_uefi;
+	bool no_alarm;
 	int alarm_irq;
+	bool alarm_irq_requested;
 	const struct pm8xxx_rtc_regs *regs;
 	struct device *dev;
-	struct qcom_uefi_rtc_info rtc_info;
 	struct nvmem_cell *nvmem_cell;
 	u32 offset;
-	bool offset_dirty;
 };
-
-#ifdef CONFIG_EFI
-
-MODULE_IMPORT_NS("EFIVAR");
-
-#define QCOM_UEFI_NAME	L"RTCInfo"
-#define QCOM_UEFI_GUID	EFI_GUID(0x882f8c2b, 0x9646, 0x435f, \
-				 0x8d, 0xe5, 0xf2, 0x08, 0xff, 0x80, 0xc1, 0xbd)
-#define QCOM_UEFI_ATTRS	(EFI_VARIABLE_NON_VOLATILE | \
-			 EFI_VARIABLE_BOOTSERVICE_ACCESS | \
-			 EFI_VARIABLE_RUNTIME_ACCESS)
-
-static int pm8xxx_rtc_read_uefi_offset(struct pm8xxx_rtc *rtc_dd)
-{
-	struct qcom_uefi_rtc_info *rtc_info = &rtc_dd->rtc_info;
-	unsigned long size = sizeof(*rtc_info);
-	struct device *dev = rtc_dd->dev;
-	efi_status_t status;
-	u32 offset_gps;
-	int rc;
-
-	rc = efivar_lock();
-	if (rc)
-		return rc;
-
-	status = efivar_get_variable(QCOM_UEFI_NAME, &QCOM_UEFI_GUID, NULL,
-				     &size, rtc_info);
-	efivar_unlock();
-
-	if (status != EFI_SUCCESS) {
-		dev_dbg(dev, "failed to read UEFI offset: %lu\n", status);
-		return efi_status_to_err(status);
-	}
-
-	if (size != sizeof(*rtc_info)) {
-		dev_dbg(dev, "unexpected UEFI structure size %lu\n", size);
-		return -EINVAL;
-	}
-
-	dev_dbg(dev, "uefi_rtc_info = %*ph\n", (int)size, rtc_info);
-
-	/* Convert from GPS to Unix time offset */
-	offset_gps = le32_to_cpu(rtc_info->offset_gps);
-	rtc_dd->offset = offset_gps + (u32)RTC_TIMESTAMP_EPOCH_GPS;
-
-	return 0;
-}
-
-static int pm8xxx_rtc_write_uefi_offset(struct pm8xxx_rtc *rtc_dd, u32 offset)
-{
-	struct qcom_uefi_rtc_info *rtc_info = &rtc_dd->rtc_info;
-	unsigned long size = sizeof(*rtc_info);
-	struct device *dev = rtc_dd->dev;
-	efi_status_t status;
-	u32 offset_gps;
-
-	/* Convert from Unix to GPS time offset */
-	offset_gps = offset - (u32)RTC_TIMESTAMP_EPOCH_GPS;
-
-	rtc_info->offset_gps = cpu_to_le32(offset_gps);
-
-	dev_dbg(dev, "efi_rtc_info = %*ph\n", (int)size, rtc_info);
-
-	status = efivar_set_variable(QCOM_UEFI_NAME, &QCOM_UEFI_GUID,
-				     QCOM_UEFI_ATTRS, size, rtc_info);
-	if (status != EFI_SUCCESS) {
-		dev_dbg(dev, "failed to write UEFI offset: %lx\n", status);
-		return efi_status_to_err(status);
-	}
-
-	return 0;
-}
-
-#else	/* CONFIG_EFI */
-
-static int pm8xxx_rtc_read_uefi_offset(struct pm8xxx_rtc *rtc_dd)
-{
-	return -ENODEV;
-}
-
-static int pm8xxx_rtc_write_uefi_offset(struct pm8xxx_rtc *rtc_dd, u32 offset)
-{
-	return -ENODEV;
-}
-
-#endif	/* CONFIG_EFI */
 
 static int pm8xxx_rtc_read_nvmem_offset(struct pm8xxx_rtc *rtc_dd)
 {
@@ -209,6 +123,14 @@ static int pm8xxx_rtc_write_nvmem_offset(struct pm8xxx_rtc *rtc_dd, u32 offset)
 	return 0;
 }
 
+static int pm8xxx_rtc_read_offset(struct pm8xxx_rtc *rtc_dd)
+{
+	if (!rtc_dd->nvmem_cell)
+		return 0;
+
+	return pm8xxx_rtc_read_nvmem_offset(rtc_dd);
+}
+
 static int pm8xxx_rtc_read_raw(struct pm8xxx_rtc *rtc_dd, u32 *secs)
 {
 	const struct pm8xxx_rtc_regs *regs = rtc_dd->regs;
@@ -246,7 +168,7 @@ static int pm8xxx_rtc_update_offset(struct pm8xxx_rtc *rtc_dd, u32 secs)
 	u32 offset;
 	int rc;
 
-	if (!rtc_dd->nvmem_cell && !rtc_dd->use_uefi)
+	if (!rtc_dd->nvmem_cell)
 		return -ENODEV;
 
 	rc = pm8xxx_rtc_read_raw(rtc_dd, &raw_secs);
@@ -258,25 +180,10 @@ static int pm8xxx_rtc_update_offset(struct pm8xxx_rtc *rtc_dd, u32 secs)
 	if (offset == rtc_dd->offset)
 		return 0;
 
-	/*
-	 * Reduce flash wear by deferring updates due to clock drift until
-	 * shutdown.
-	 */
-	if (abs_diff(offset, rtc_dd->offset) < 30) {
-		rtc_dd->offset_dirty = true;
-		goto out;
-	}
-
-	if (rtc_dd->nvmem_cell)
-		rc = pm8xxx_rtc_write_nvmem_offset(rtc_dd, offset);
-	else
-		rc = pm8xxx_rtc_write_uefi_offset(rtc_dd, offset);
-
+	rc = pm8xxx_rtc_write_nvmem_offset(rtc_dd, offset);
 	if (rc)
 		return rc;
 
-	rtc_dd->offset_dirty = false;
-out:
 	rtc_dd->offset = offset;
 
 	return 0;
@@ -473,6 +380,72 @@ static int pm8xxx_rtc_alarm_irq_enable(struct device *dev, unsigned int enable)
 	return 0;
 }
 
+static ssize_t rtc_ms_val_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	int rc;
+	u8 value[NUM_8_BIT_RTC_REGS], value_ms[2];
+	unsigned long secs = 0, mticks = 0, msecs = 0, rtc_ms_total = 0;
+	unsigned int reg;
+	struct pm8xxx_rtc *rtc_dd = dev_get_drvdata(dev->parent);
+	const struct pm8xxx_rtc_regs *regs = rtc_dd->regs;
+
+	rc = regmap_bulk_read(rtc_dd->regmap, regs->read, value, sizeof(value));
+	if (rc) {
+		dev_err(dev, "RTC read data register failed\n");
+		return rc;
+	}
+
+	/*
+	 * Read the LSB again and check if there has been a carry over.
+	 * If there is, redo the read operation.
+	 */
+	rc = regmap_read(rtc_dd->regmap, regs->read, &reg);
+	if (rc < 0) {
+		dev_err(dev, "RTC read data register failed\n");
+		return rc;
+	}
+
+	if (unlikely(reg < value[0])) {
+		rc = regmap_bulk_read(rtc_dd->regmap, regs->read,
+				      value, sizeof(value));
+		if (rc) {
+			dev_err(dev, "RTC read data register failed\n");
+			return rc;
+		}
+	}
+
+	secs = value[0] | (value[1] << 8) | (value[2] << 16) |
+	       ((unsigned long)value[3] << 24);
+
+	/* Read milli-second value */
+	rc = regmap_bulk_read(rtc_dd->regmap, regs->read_ms, value_ms, sizeof(value_ms));
+	if (rc) {
+		dev_err(dev, "RTC read data register failed\n");
+		return rc;
+	}
+
+	mticks = value_ms[0] | (value_ms[1] << 8);
+
+	/* Mapping 1023 ticks to 999 milli-seconds */
+	msecs = (mticks * RTC_MS_TIME_MAX)/RTC_MS_TICKS_MAX;
+
+	rtc_ms_total = RTC_SEC_TO_MSEC(secs) + msecs;
+
+	return sysfs_emit(buf, "%lu\n", rtc_ms_total);
+}
+
+static DEVICE_ATTR_RO(rtc_ms_val);
+
+static struct attribute *pm8xxx_rtc_attrs[] = {
+	&dev_attr_rtc_ms_val.attr,
+	NULL,
+};
+
+static const struct attribute_group pm8xxx_rtc_group = {
+	.attrs = pm8xxx_rtc_attrs,
+};
+
 static const struct rtc_class_ops pm8xxx_rtc_ops = {
 	.read_time	= pm8xxx_rtc_read_time,
 	.set_time	= pm8xxx_rtc_set_time,
@@ -550,47 +523,33 @@ static const struct pm8xxx_rtc_regs pmk8350_regs = {
 	.alarm_ctrl	= 0x6246,
 	.alarm_ctrl2	= 0x6248,
 	.alarm_en	= BIT(7),
+	.read_ms	= 0x6162,
 };
+
+static const struct pm8xxx_rtc_regs pm5100_regs = {
+	.ctrl		= 0x6446,
+	.write		= 0x6440,
+	.read		= 0x6448,
+	.alarm_rw	= 0x6540,
+	.alarm_ctrl	= 0x6546,
+	.alarm_ctrl2	= 0x6548,
+	.alarm_en	= BIT(7),
+	.read_ms	= 0x6462,
+};
+
+/*
+ * Hardcoded RTC bases until IORESOURCE_REG mapping is figured out
+ */
 
 static const struct of_device_id pm8xxx_id_table[] = {
 	{ .compatible = "qcom,pm8921-rtc", .data = &pm8921_regs },
 	{ .compatible = "qcom,pm8058-rtc", .data = &pm8058_regs },
 	{ .compatible = "qcom,pm8941-rtc", .data = &pm8941_regs },
 	{ .compatible = "qcom,pmk8350-rtc", .data = &pmk8350_regs },
+	{ .compatible = "qcom,pm5100-rtc", .data = &pm5100_regs },
 	{ },
 };
 MODULE_DEVICE_TABLE(of, pm8xxx_id_table);
-
-static int pm8xxx_rtc_probe_offset(struct pm8xxx_rtc *rtc_dd)
-{
-	int rc;
-
-	rtc_dd->nvmem_cell = devm_nvmem_cell_get(rtc_dd->dev, "offset");
-	if (IS_ERR(rtc_dd->nvmem_cell)) {
-		rc = PTR_ERR(rtc_dd->nvmem_cell);
-		if (rc != -ENOENT)
-			return rc;
-		rtc_dd->nvmem_cell = NULL;
-	} else {
-		return pm8xxx_rtc_read_nvmem_offset(rtc_dd);
-	}
-
-	/* Use UEFI storage as fallback if available */
-	rtc_dd->use_uefi = of_property_read_bool(rtc_dd->dev->of_node,
-						 "qcom,uefi-rtc-info");
-	if (!rtc_dd->use_uefi)
-		return 0;
-
-	if (!efivar_is_available()) {
-		if (IS_ENABLED(CONFIG_EFI))
-			return -EPROBE_DEFER;
-
-		dev_warn(rtc_dd->dev, "efivars not available\n");
-		rtc_dd->use_uefi = false;
-	}
-
-	return pm8xxx_rtc_read_uefi_offset(rtc_dd);
-}
 
 static int pm8xxx_rtc_probe(struct platform_device *pdev)
 {
@@ -602,18 +561,18 @@ static int pm8xxx_rtc_probe(struct platform_device *pdev)
 	if (!match)
 		return -ENXIO;
 
-	rtc_dd = devm_kzalloc_obj(&pdev->dev, *rtc_dd);
+	rtc_dd = devm_kzalloc(&pdev->dev, sizeof(*rtc_dd), GFP_KERNEL);
 	if (rtc_dd == NULL)
 		return -ENOMEM;
 
-	rtc_dd->regs = match->data;
-	rtc_dd->dev = &pdev->dev;
-
+	rtc_dd->alarm_irq = -1;
 	rtc_dd->regmap = dev_get_regmap(pdev->dev.parent, NULL);
 	if (!rtc_dd->regmap)
 		return -ENXIO;
 
-	if (!of_property_read_bool(pdev->dev.of_node, "qcom,no-alarm")) {
+	rtc_dd->no_alarm = of_property_read_bool(pdev->dev.of_node, "qcom,no-alarm");
+
+	if (!rtc_dd->no_alarm) {
 		rtc_dd->alarm_irq = platform_get_irq(pdev, 0);
 		if (rtc_dd->alarm_irq < 0)
 			return -ENXIO;
@@ -621,8 +580,20 @@ static int pm8xxx_rtc_probe(struct platform_device *pdev)
 
 	rtc_dd->allow_set_time = of_property_read_bool(pdev->dev.of_node,
 						      "allow-set-time");
+
+	rtc_dd->nvmem_cell = devm_nvmem_cell_get(&pdev->dev, "offset");
+	if (IS_ERR(rtc_dd->nvmem_cell)) {
+		rc = PTR_ERR(rtc_dd->nvmem_cell);
+		if (rc != -ENOENT)
+			return rc;
+		rtc_dd->nvmem_cell = NULL;
+	}
+
+	rtc_dd->regs = match->data;
+	rtc_dd->dev = &pdev->dev;
+
 	if (!rtc_dd->allow_set_time) {
-		rc = pm8xxx_rtc_probe_offset(rtc_dd);
+		rc = pm8xxx_rtc_read_offset(rtc_dd);
 		if (rc)
 			return rc;
 	}
@@ -633,6 +604,9 @@ static int pm8xxx_rtc_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, rtc_dd);
 
+	if (!rtc_dd->no_alarm)
+		device_init_wakeup(&pdev->dev, 1);
+
 	rtc_dd->rtc = devm_rtc_allocate_device(&pdev->dev);
 	if (IS_ERR(rtc_dd->rtc))
 		return PTR_ERR(rtc_dd->rtc);
@@ -640,49 +614,131 @@ static int pm8xxx_rtc_probe(struct platform_device *pdev)
 	rtc_dd->rtc->ops = &pm8xxx_rtc_ops;
 	rtc_dd->rtc->range_max = U32_MAX;
 
-	if (rtc_dd->alarm_irq) {
+	rc = rtc_add_group(rtc_dd->rtc, &pm8xxx_rtc_group);
+	if (rc)
+		return rc;
+
+	if (!rtc_dd->no_alarm) {
 		rc = devm_request_any_context_irq(&pdev->dev, rtc_dd->alarm_irq,
 						  pm8xxx_alarm_trigger,
 						  IRQF_TRIGGER_RISING,
 						  "pm8xxx_rtc_alarm", rtc_dd);
 		if (rc < 0)
 			return rc;
+		rtc_dd->alarm_irq_requested = true;
+	}
 
-		rc = devm_pm_set_wake_irq(&pdev->dev, rtc_dd->alarm_irq);
+	rc = devm_rtc_register_device(rtc_dd->rtc);
+	if (rc)
+		return rc;
+
+	if (!rtc_dd->no_alarm) {
+		rc = dev_pm_set_wake_irq(&pdev->dev, rtc_dd->alarm_irq);
 		if (rc)
 			return rc;
-
-		devm_device_init_wakeup(&pdev->dev);
 	} else {
 		clear_bit(RTC_FEATURE_ALARM, rtc_dd->rtc->features);
 	}
 
-	return devm_rtc_register_device(rtc_dd->rtc);
+	return 0;
 }
 
-static void pm8xxx_shutdown(struct platform_device *pdev)
+static int pm8xxx_rtc_restore(struct device *dev)
+{
+	struct pm8xxx_rtc *rtc_dd = dev_get_drvdata(dev);
+	int rc;
+
+	if (!rtc_dd->no_alarm && !rtc_dd->alarm_irq_requested) {
+		rc = devm_request_any_context_irq(rtc_dd->dev, rtc_dd->alarm_irq,
+						  pm8xxx_alarm_trigger,
+						  IRQF_TRIGGER_RISING,
+						  "pm8xxx_rtc_alarm", rtc_dd);
+		if (rc < 0) {
+			dev_err(rtc_dd->dev, "Request IRQ failed (%d)\n", rc);
+			return rc;
+		}
+		rtc_dd->alarm_irq_requested = true;
+	}
+
+	return pm8xxx_rtc_enable(rtc_dd);
+}
+
+static int pm8xxx_rtc_freeze(struct device *dev)
+{
+	struct pm8xxx_rtc *rtc_dd = dev_get_drvdata(dev);
+
+	if (!rtc_dd->no_alarm && rtc_dd->alarm_irq_requested) {
+		devm_free_irq(rtc_dd->dev, rtc_dd->alarm_irq, rtc_dd);
+		rtc_dd->alarm_irq_requested = false;
+	}
+
+	return 0;
+}
+
+static int pm8xxx_rtc_resume(struct device *dev)
+{
+	struct pm8xxx_rtc *rtc_dd = dev_get_drvdata(dev);
+
+	if (pm_suspend_target_state == PM_SUSPEND_MEM)
+		return pm8xxx_rtc_restore(dev);
+
+	if (!rtc_dd->no_alarm && device_may_wakeup(dev))
+		disable_irq_wake(rtc_dd->alarm_irq);
+
+	return 0;
+}
+
+static int pm8xxx_rtc_suspend(struct device *dev)
+{
+	struct pm8xxx_rtc *rtc_dd = dev_get_drvdata(dev);
+
+	if (pm_suspend_target_state == PM_SUSPEND_MEM)
+		return pm8xxx_rtc_freeze(dev);
+
+	if (!rtc_dd->no_alarm && device_may_wakeup(dev))
+		enable_irq_wake(rtc_dd->alarm_irq);
+
+	return 0;
+}
+
+static void pm8xxx_remove(struct platform_device *pdev)
 {
 	struct pm8xxx_rtc *rtc_dd = platform_get_drvdata(pdev);
 
-	if (rtc_dd->offset_dirty) {
-		if (rtc_dd->nvmem_cell)
-			pm8xxx_rtc_write_nvmem_offset(rtc_dd, rtc_dd->offset);
-		else
-			pm8xxx_rtc_write_uefi_offset(rtc_dd, rtc_dd->offset);
+	if (!rtc_dd->no_alarm)
+		dev_pm_clear_wake_irq(&pdev->dev);
+}
+
+static const struct dev_pm_ops pm8xxx_rtc_pm_ops = {
+	.freeze = pm8xxx_rtc_freeze,
+	.restore = pm8xxx_rtc_restore,
+	.suspend = pm8xxx_rtc_suspend,
+	.resume = pm8xxx_rtc_resume,
+};
+
+static void pm8xxx_rtc_shutdown(struct platform_device *pdev)
+{
+	struct pm8xxx_rtc *rtc_dd = platform_get_drvdata(pdev);
+
+	if (!rtc_dd->no_alarm && rtc_dd->alarm_irq_requested) {
+		devm_free_irq(rtc_dd->dev, rtc_dd->alarm_irq, rtc_dd);
+		rtc_dd->alarm_irq_requested = false;
 	}
 }
 
 static struct platform_driver pm8xxx_rtc_driver = {
 	.probe		= pm8xxx_rtc_probe,
-	.shutdown	= pm8xxx_shutdown,
+	.remove_new	= pm8xxx_remove,
 	.driver	= {
 		.name		= "rtc-pm8xxx",
 		.of_match_table	= pm8xxx_id_table,
 	},
+	.shutdown	= pm8xxx_rtc_shutdown,
 };
 
 module_platform_driver(pm8xxx_rtc_driver);
 
+MODULE_ALIAS("platform:rtc-pm8xxx");
 MODULE_DESCRIPTION("PMIC8xxx RTC driver");
 MODULE_LICENSE("GPL v2");
 MODULE_AUTHOR("Anirudh Ghayal <aghayal@codeaurora.org>");

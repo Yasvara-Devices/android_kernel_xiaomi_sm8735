@@ -46,3 +46,6 @@ obj-y += intel/
 obj-y += starfive/
 obj-y += cavium/
 obj-y += ti/
+
+# --- KP 5.0 soc-repo additions ---
+obj-$(CONFIG_CRYPTO_DEV_QCOM_RNG) += qcom-rng.o

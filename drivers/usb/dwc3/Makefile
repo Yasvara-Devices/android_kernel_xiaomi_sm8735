@@ -61,3 +61,8 @@ obj-$(CONFIG_USB_DWC3_OCTEON)		+= dwc3-octeon.o
 obj-$(CONFIG_USB_DWC3_RTK)		+= dwc3-rtk.o
 obj-$(CONFIG_USB_DWC3_GENERIC_PLAT)	+= dwc3-generic-plat.o
 obj-$(CONFIG_USB_DWC3_GOOGLE)		+= dwc3-google.o
+
+# --- KP 5.0 soc-repo additions ---
+obj-$(CONFIG_USB_DWC3_MSM) += dwc3-msm.o
+dwc3-msm-objs += debug_ipc.o dwc3-msm-core.o dwc3-msm-ops.o
+obj-$(CONFIG_USB_DWC3_QCOM_MP) += dwc3-qcom-mp.o

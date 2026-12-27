@@ -198,3 +198,9 @@ obj-y				+= resctrl/
 
 obj-$(CONFIG_DIBS)		+= dibs/
 obj-$(CONFIG_S390)		+= s390/
+
+# --- KP 5.0 soc-repo additions ---
+obj-y += eom/
+obj-y += eom/pcie/
+obj-y += powercap/qcom/
+obj-y += uio/msm_sharedmem/

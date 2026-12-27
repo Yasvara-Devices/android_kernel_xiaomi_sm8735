@@ -5,1590 +5,1564 @@
  */
 
 #include <dt-bindings/interconnect/qcom,shikra.h>
+#include <linux/clk.h>
 #include <linux/device.h>
 #include <linux/interconnect-provider.h>
 #include <linux/io.h>
 #include <linux/module.h>
+#include <linux/of.h>
+#include <linux/of_device.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
-#include <linux/regmap.h>
+
+#include <linux/soc/qcom/smd-rpm.h>
+#include <soc/qcom/rpm-smd.h>
 
 #include "icc-rpm.h"
+#include "icc-debug.h"
+#include "qnoc-qos-rpm.h"
+#include "rpm-ids.h"
 
-static const char * const sys_noc_intf_clocks[] = {
-	"emac0_axi",
-	"emac1_axi",
-	"usb2_axi",
-	"usb3_axi",
-};
+static LIST_HEAD(qnoc_probe_list);
+static DEFINE_MUTEX(probe_list_lock);
 
-static const char * const memnoc_intf_clocks[] = {
-	"gpu_axi",
-};
+static int probe_count;
 
-enum {
-	SHIKRA_MASTER_QUP_CORE_0 = 1,
-	SHIKRA_SNOC_CNOC_MAS,
-	SHIKRA_MASTER_QDSS_DAP,
-	SHIKRA_MASTER_LLCC,
-	SHIKRA_MASTER_GRAPHICS_3D,
-	SHIKRA_MASTER_MNOC_HF_MEM_NOC,
-	SHIKRA_MASTER_ANOC_PCIE_MEM_NOC,
-	SHIKRA_MASTER_SNOC_SF_MEM_NOC,
-	SHIKRA_MASTER_AMPSS_M0,
-	SHIKRA_MASTER_SYS_TCU,
-	SHIKRA_MASTER_CAMNOC_SF,
-	SHIKRA_MASTER_VIDEO_P0,
-	SHIKRA_MASTER_VIDEO_PROC,
-	SHIKRA_MASTER_CAMNOC_HF,
-	SHIKRA_MASTER_MDP_PORT0,
-	SHIKRA_MASTER_MMRT_VIRT,
-	SHIKRA_MASTER_SNOC_CFG,
-	SHIKRA_MASTER_TIC,
-	SHIKRA_MASTER_ANOC_SNOC,
-	SHIKRA_MASTER_MEMNOC_PCIE,
-	SHIKRA_MASTER_MEMNOC_SNOC,
-	SHIKRA_MASTER_PIMEM,
-	SHIKRA_MASTER_PCIE2_0,
-	SHIKRA_MASTER_QDSS_BAM,
-	SHIKRA_MASTER_QPIC,
-	SHIKRA_MASTER_QUP_0,
-	SHIKRA_CNOC_SNOC_MAS,
-	SHIKRA_MASTER_AUDIO,
-	SHIKRA_MASTER_EMAC_0,
-	SHIKRA_MASTER_EMAC_1,
-	SHIKRA_MASTER_QDSS_ETR,
-	SHIKRA_MASTER_SDCC_1,
-	SHIKRA_MASTER_SDCC_2,
-	SHIKRA_MASTER_USB2_0,
-	SHIKRA_MASTER_USB3,
-	SHIKRA_MASTER_CRYPTO_CORE0,
-
-	SHIKRA_SLAVE_QUP_CORE_0,
-	SHIKRA_SLAVE_AHB2PHY_USB,
-	SHIKRA_SLAVE_APSS_THROTTLE_CFG,
-	SHIKRA_SLAVE_AUDIO,
-	SHIKRA_SLAVE_BOOT_ROM,
-	SHIKRA_SLAVE_CAMERA_NRT_THROTTLE_CFG,
-	SHIKRA_SLAVE_CAMERA_CFG,
-	SHIKRA_SLAVE_CDSP_THROTTLE_CFG,
-	SHIKRA_SLAVE_CLK_CTL,
-	SHIKRA_SLAVE_DSP_CFG,
-	SHIKRA_SLAVE_RBCPR_CX_CFG,
-	SHIKRA_SLAVE_RBCPR_MX_CFG,
-	SHIKRA_SLAVE_CRYPTO_0_CFG,
-	SHIKRA_SLAVE_DDR_SS_CFG,
-	SHIKRA_SLAVE_DISPLAY_CFG,
-	SHIKRA_SLAVE_EMAC0_CFG,
-	SHIKRA_SLAVE_EMAC1_CFG,
-	SHIKRA_SLAVE_GPU_CFG,
-	SHIKRA_SLAVE_GPU_THROTTLE_CFG,
-	SHIKRA_SLAVE_HWKM,
-	SHIKRA_SLAVE_IMEM_CFG,
-	SHIKRA_SLAVE_MAPSS,
-	SHIKRA_SLAVE_MDSP_MPU_CFG,
-	SHIKRA_SLAVE_MESSAGE_RAM,
-	SHIKRA_SLAVE_MSS,
-	SHIKRA_SLAVE_PCIE_CFG,
-	SHIKRA_SLAVE_PDM,
-	SHIKRA_SLAVE_PIMEM_CFG,
-	SHIKRA_SLAVE_PKA_WRAPPER_CFG,
-	SHIKRA_SLAVE_PMIC_ARB,
-	SHIKRA_SLAVE_QDSS_CFG,
-	SHIKRA_SLAVE_QM_CFG,
-	SHIKRA_SLAVE_QM_MPU_CFG,
-	SHIKRA_SLAVE_QPIC,
-	SHIKRA_SLAVE_QUP_0,
-	SHIKRA_SLAVE_RPM,
-	SHIKRA_SLAVE_SDCC_1,
-	SHIKRA_SLAVE_SDCC_2,
-	SHIKRA_SLAVE_SECURITY,
-	SHIKRA_SLAVE_SNOC_CFG,
-	SHIKRA_SNOC_SF_THROTTLE_CFG,
-	SHIKRA_SLAVE_TLMM,
-	SHIKRA_SLAVE_TSCSS,
-	SHIKRA_SLAVE_USB2,
-	SHIKRA_SLAVE_USB3,
-	SHIKRA_SLAVE_VENUS_CFG,
-	SHIKRA_SLAVE_VENUS_THROTTLE_CFG,
-	SHIKRA_SLAVE_VSENSE_CTRL_CFG,
-	SHIKRA_SLAVE_SERVICE_CNOC,
-	SHIKRA_SLAVE_EBI_CH0,
-	SHIKRA_SLAVE_LLCC,
-	SHIKRA_SLAVE_MEMNOC_SNOC,
-	SHIKRA_SLAVE_MEM_NOC_PCIE_SNOC,
-	SHIKRA_SLAVE_MMNRT_VIRT,
-	SHIKRA_SLAVE_MM_MEMNOC,
-	SHIKRA_SLAVE_APPSS,
-	SHIKRA_SLAVE_MCUSS,
-	SHIKRA_SLAVE_WCSS,
-	SHIKRA_SLAVE_MEMNOC_SF,
-	SHIKRA_SNOC_CNOC_SLV,
-	SHIKRA_SLAVE_BOOTIMEM,
-	SHIKRA_SLAVE_OCIMEM,
-	SHIKRA_SLAVE_PIMEM,
-	SHIKRA_SLAVE_SERVICE_SNOC,
-	SHIKRA_SLAVE_PCIE2_0,
-	SHIKRA_SLAVE_QDSS_STM,
-	SHIKRA_SLAVE_TCU,
-	SHIKRA_SLAVE_PCIE_MEMNOC,
-	SHIKRA_SLAVE_ANOC_SNOC,
-};
-
-/* Master nodes */
-static const u16 qup0_core_master_links[] = {
-	SHIKRA_SLAVE_QUP_CORE_0,
+static const struct clk_bulk_data bus_clocks[] = {
+	{ .id = "bus" },
+	{ .id = "bus_a" },
 };
 
 static struct qcom_icc_node qup0_core_master = {
-	.id = SHIKRA_MASTER_QUP_CORE_0,
 	.name = "qup0_core_master",
+	.id = MASTER_QUP_CORE_0,
+	.channels = 1,
 	.buswidth = 4,
-	.mas_rpm_id = 170,
+	.mas_rpm_id = ICBID_MASTER_QUP_CORE_0,
 	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qup0_core_master_links),
-	.links = qup0_core_master_links,
-};
-
-static const u16 qnm_snoc_cnoc_links[] = {
-	SHIKRA_SLAVE_AHB2PHY_USB,
-	SHIKRA_SLAVE_APSS_THROTTLE_CFG,
-	SHIKRA_SLAVE_AUDIO,
-	SHIKRA_SLAVE_BOOT_ROM,
-	SHIKRA_SLAVE_CAMERA_NRT_THROTTLE_CFG,
-	SHIKRA_SLAVE_CAMERA_CFG,
-	SHIKRA_SLAVE_CDSP_THROTTLE_CFG,
-	SHIKRA_SLAVE_CLK_CTL,
-	SHIKRA_SLAVE_DSP_CFG,
-	SHIKRA_SLAVE_RBCPR_CX_CFG,
-	SHIKRA_SLAVE_RBCPR_MX_CFG,
-	SHIKRA_SLAVE_CRYPTO_0_CFG,
-	SHIKRA_SLAVE_DDR_SS_CFG,
-	SHIKRA_SLAVE_DISPLAY_CFG,
-	SHIKRA_SLAVE_EMAC0_CFG,
-	SHIKRA_SLAVE_EMAC1_CFG,
-	SHIKRA_SLAVE_GPU_CFG,
-	SHIKRA_SLAVE_GPU_THROTTLE_CFG,
-	SHIKRA_SLAVE_HWKM,
-	SHIKRA_SLAVE_IMEM_CFG,
-	SHIKRA_SLAVE_MAPSS,
-	SHIKRA_SLAVE_MDSP_MPU_CFG,
-	SHIKRA_SLAVE_MESSAGE_RAM,
-	SHIKRA_SLAVE_MSS,
-	SHIKRA_SLAVE_PCIE_CFG,
-	SHIKRA_SLAVE_PDM,
-	SHIKRA_SLAVE_PIMEM_CFG,
-	SHIKRA_SLAVE_PKA_WRAPPER_CFG,
-	SHIKRA_SLAVE_PMIC_ARB,
-	SHIKRA_SLAVE_QDSS_CFG,
-	SHIKRA_SLAVE_QM_CFG,
-	SHIKRA_SLAVE_QM_MPU_CFG,
-	SHIKRA_SLAVE_QPIC,
-	SHIKRA_SLAVE_QUP_0,
-	SHIKRA_SLAVE_RPM,
-	SHIKRA_SLAVE_SDCC_1,
-	SHIKRA_SLAVE_SDCC_2,
-	SHIKRA_SLAVE_SECURITY,
-	SHIKRA_SLAVE_SNOC_CFG,
-	SHIKRA_SNOC_SF_THROTTLE_CFG,
-	SHIKRA_SLAVE_TLMM,
-	SHIKRA_SLAVE_TSCSS,
-	SHIKRA_SLAVE_USB2,
-	SHIKRA_SLAVE_USB3,
-	SHIKRA_SLAVE_VENUS_CFG,
-	SHIKRA_SLAVE_VENUS_THROTTLE_CFG,
-	SHIKRA_SLAVE_VSENSE_CTRL_CFG,
-	SHIKRA_SLAVE_SERVICE_CNOC,
-};
-
-static struct qcom_icc_node qnm_snoc_cnoc = {
-	.id = SHIKRA_SNOC_CNOC_MAS,
-	.name = "qnm_snoc_cnoc",
-	.buswidth = 8,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qnm_snoc_cnoc_links),
-	.links = qnm_snoc_cnoc_links,
-};
-
-static const u16 xm_dap_links[] = {
-	SHIKRA_SLAVE_AHB2PHY_USB,
-	SHIKRA_SLAVE_APSS_THROTTLE_CFG,
-	SHIKRA_SLAVE_AUDIO,
-	SHIKRA_SLAVE_BOOT_ROM,
-	SHIKRA_SLAVE_CAMERA_NRT_THROTTLE_CFG,
-	SHIKRA_SLAVE_CAMERA_CFG,
-	SHIKRA_SLAVE_CDSP_THROTTLE_CFG,
-	SHIKRA_SLAVE_CLK_CTL,
-	SHIKRA_SLAVE_DSP_CFG,
-	SHIKRA_SLAVE_RBCPR_CX_CFG,
-	SHIKRA_SLAVE_RBCPR_MX_CFG,
-	SHIKRA_SLAVE_CRYPTO_0_CFG,
-	SHIKRA_SLAVE_DDR_SS_CFG,
-	SHIKRA_SLAVE_DISPLAY_CFG,
-	SHIKRA_SLAVE_EMAC0_CFG,
-	SHIKRA_SLAVE_EMAC1_CFG,
-	SHIKRA_SLAVE_GPU_CFG,
-	SHIKRA_SLAVE_GPU_THROTTLE_CFG,
-	SHIKRA_SLAVE_HWKM,
-	SHIKRA_SLAVE_IMEM_CFG,
-	SHIKRA_SLAVE_MAPSS,
-	SHIKRA_SLAVE_MDSP_MPU_CFG,
-	SHIKRA_SLAVE_MESSAGE_RAM,
-	SHIKRA_SLAVE_MSS,
-	SHIKRA_SLAVE_PCIE_CFG,
-	SHIKRA_SLAVE_PDM,
-	SHIKRA_SLAVE_PIMEM_CFG,
-	SHIKRA_SLAVE_PKA_WRAPPER_CFG,
-	SHIKRA_SLAVE_PMIC_ARB,
-	SHIKRA_SLAVE_QDSS_CFG,
-	SHIKRA_SLAVE_QM_CFG,
-	SHIKRA_SLAVE_QM_MPU_CFG,
-	SHIKRA_SLAVE_QPIC,
-	SHIKRA_SLAVE_QUP_0,
-	SHIKRA_SLAVE_RPM,
-	SHIKRA_SLAVE_SDCC_1,
-	SHIKRA_SLAVE_SDCC_2,
-	SHIKRA_SLAVE_SECURITY,
-	SHIKRA_SLAVE_SNOC_CFG,
-	SHIKRA_SNOC_SF_THROTTLE_CFG,
-	SHIKRA_SLAVE_TLMM,
-	SHIKRA_SLAVE_TSCSS,
-	SHIKRA_SLAVE_USB2,
-	SHIKRA_SLAVE_USB3,
-	SHIKRA_SLAVE_VENUS_CFG,
-	SHIKRA_SLAVE_VENUS_THROTTLE_CFG,
-	SHIKRA_SLAVE_VSENSE_CTRL_CFG,
-	SHIKRA_SLAVE_SERVICE_CNOC,
-};
-
-static struct qcom_icc_node xm_dap = {
-	.id = SHIKRA_MASTER_QDSS_DAP,
-	.name = "xm_dap",
-	.buswidth = 8,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(xm_dap_links),
-	.links = xm_dap_links,
-};
-
-static const u16 llcc_mc_links[] = {
-	SHIKRA_SLAVE_EBI_CH0,
-};
-
-static struct qcom_icc_node llcc_mc = {
-	.id = SHIKRA_MASTER_LLCC,
-	.name = "llcc_mc",
-	.buswidth = 4,
-	.channels = 2,
-	.mas_rpm_id = 190,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(llcc_mc_links),
-	.links = llcc_mc_links,
-};
-
-static const u16 qnm_gpu_links[] = {
-	SHIKRA_SLAVE_LLCC,
-	SHIKRA_SLAVE_MEMNOC_SNOC,
-	SHIKRA_SLAVE_MEM_NOC_PCIE_SNOC,
-};
-
-static struct qcom_icc_node qnm_gpu = {
-	.id = SHIKRA_MASTER_GRAPHICS_3D,
-	.name = "qnm_gpu",
-	.buswidth = 16,
-	.qos.ap_owned = true,
-	.qos.qos_port = 6,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 0,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qnm_gpu_links),
-	.links = qnm_gpu_links,
-};
-
-static const u16 qnm_mnoc_hf_links[] = {
-	SHIKRA_SLAVE_LLCC,
-	SHIKRA_SLAVE_MEMNOC_SNOC,
-	SHIKRA_SLAVE_MEM_NOC_PCIE_SNOC,
-};
-
-static struct qcom_icc_node qnm_mnoc_hf = {
-	.id = SHIKRA_MASTER_MNOC_HF_MEM_NOC,
-	.name = "qnm_mnoc_hf",
-	.buswidth = 16,
-	.qos.ap_owned = true,
-	.qos.qos_port = 7,
-	.qos.urg_fwd_en = true,
-	.qos.qos_mode = NOC_QOS_MODE_BYPASS,
-	.qos.areq_prio = 0,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qnm_mnoc_hf_links),
-	.links = qnm_mnoc_hf_links,
-};
-
-static const u16 qnm_pcie_links[] = {
-	SHIKRA_SLAVE_LLCC,
-	SHIKRA_SLAVE_MEMNOC_SNOC,
-};
-
-static struct qcom_icc_node qnm_pcie = {
-	.id = SHIKRA_MASTER_ANOC_PCIE_MEM_NOC,
-	.name = "qnm_pcie",
-	.buswidth = 8,
-	.qos.ap_owned = true,
-	.qos.qos_port = 4,
-	.qos.urg_fwd_en = true,
-	.qos.qos_mode = NOC_QOS_MODE_BYPASS,
-	.qos.areq_prio = 0,
-	.mas_rpm_id = 185,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qnm_pcie_links),
-	.links = qnm_pcie_links,
-};
-
-static const u16 qnm_snoc_sf_links[] = {
-	SHIKRA_SLAVE_LLCC,
-	SHIKRA_SLAVE_MEMNOC_SNOC,
-	SHIKRA_SLAVE_MEM_NOC_PCIE_SNOC,
-};
-
-static struct qcom_icc_node qnm_snoc_sf = {
-	.id = SHIKRA_MASTER_SNOC_SF_MEM_NOC,
-	.name = "qnm_snoc_sf",
-	.buswidth = 16,
-	.qos.ap_owned = true,
-	.qos.qos_port = 3,
-	.qos.urg_fwd_en = true,
-	.qos.qos_mode = NOC_QOS_MODE_BYPASS,
-	.qos.areq_prio = 0,
-	.mas_rpm_id = 76,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qnm_snoc_sf_links),
-	.links = qnm_snoc_sf_links,
-};
-
-static const u16 xm_apps_links[] = {
-	SHIKRA_SLAVE_LLCC,
-	SHIKRA_SLAVE_MEMNOC_SNOC,
-	SHIKRA_SLAVE_MEM_NOC_PCIE_SNOC,
-};
-
-static struct qcom_icc_node xm_apps = {
-	.id = SHIKRA_MASTER_AMPSS_M0,
-	.name = "xm_apps",
-	.buswidth = 16,
-	.qos.ap_owned = true,
-	.qos.qos_port = 5,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 0,
-	.mas_rpm_id = 0,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(xm_apps_links),
-	.links = xm_apps_links,
-};
-
-static const u16 xm_tcu_links[] = {
-	SHIKRA_SLAVE_LLCC,
-	SHIKRA_SLAVE_MEMNOC_SNOC,
-};
-
-static struct qcom_icc_node xm_tcu = {
-	.id = SHIKRA_MASTER_SYS_TCU,
-	.name = "xm_tcu",
-	.buswidth = 8,
-	.qos.ap_owned = true,
-	.qos.qos_port = 2,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 6,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(xm_tcu_links),
-	.links = xm_tcu_links,
-};
-
-static const u16 qnm_camera_nrt_links[] = {
-	SHIKRA_SLAVE_MMNRT_VIRT,
-};
-
-static struct qcom_icc_node qnm_camera_nrt = {
-	.id = SHIKRA_MASTER_CAMNOC_SF,
-	.name = "qnm_camera_nrt",
-	.buswidth = 32,
-	.qos.ap_owned = true,
-	.qos.qos_port = 3,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 3,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qnm_camera_nrt_links),
-	.links = qnm_camera_nrt_links,
-};
-
-static const u16 qxm_venus0_links[] = {
-	SHIKRA_SLAVE_MMNRT_VIRT,
-};
-
-static struct qcom_icc_node qxm_venus0 = {
-	.id = SHIKRA_MASTER_VIDEO_P0,
-	.name = "qxm_venus0",
-	.buswidth = 16,
-	.qos.ap_owned = true,
-	.qos.qos_port = 8,
-	.qos.urg_fwd_en = true,
-	.qos.qos_mode = NOC_QOS_MODE_BYPASS,
-	.qos.areq_prio = 0,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qxm_venus0_links),
-	.links = qxm_venus0_links,
-};
-
-static const u16 qxm_venus_cpu_links[] = {
-	SHIKRA_SLAVE_MMNRT_VIRT,
-};
-
-static struct qcom_icc_node qxm_venus_cpu = {
-	.id = SHIKRA_MASTER_VIDEO_PROC,
-	.name = "qxm_venus_cpu",
-	.buswidth = 8,
-	.qos.ap_owned = true,
-	.qos.qos_port = 12,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 4,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qxm_venus_cpu_links),
-	.links = qxm_venus_cpu_links,
-};
-
-static const u16 qnm_camera_rt_links[] = {
-	SHIKRA_SLAVE_MM_MEMNOC,
-};
-
-static struct qcom_icc_node qnm_camera_rt = {
-	.id = SHIKRA_MASTER_CAMNOC_HF,
-	.name = "qnm_camera_rt",
-	.buswidth = 32,
-	.qos.ap_owned = true,
-	.qos.qos_port = 9,
-	.qos.urg_fwd_en = true,
-	.qos.qos_mode = NOC_QOS_MODE_BYPASS,
-	.qos.areq_prio = 0,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qnm_camera_rt_links),
-	.links = qnm_camera_rt_links,
-};
-
-static const u16 qxm_mdp0_links[] = {
-	SHIKRA_SLAVE_MM_MEMNOC,
-};
-
-static struct qcom_icc_node qxm_mdp0 = {
-	.id = SHIKRA_MASTER_MDP_PORT0,
-	.name = "qxm_mdp0",
-	.buswidth = 16,
-	.qos.ap_owned = true,
-	.qos.qos_port = 4,
-	.qos.urg_fwd_en = true,
-	.qos.qos_mode = NOC_QOS_MODE_BYPASS,
-	.qos.areq_prio = 0,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qxm_mdp0_links),
-	.links = qxm_mdp0_links,
-};
-
-static const u16 mmrt_virt_master_links[] = {
-	SHIKRA_SLAVE_MM_MEMNOC,
-};
-
-static struct qcom_icc_node mmrt_virt_master = {
-	.id = SHIKRA_MASTER_MMRT_VIRT,
-	.name = "mmrt_virt_master",
-	.buswidth = 16,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(mmrt_virt_master_links),
-	.links = mmrt_virt_master_links,
-};
-
-static const u16 qhm_snoc_cfg_links[] = {
-	SHIKRA_SLAVE_SERVICE_SNOC,
-};
-
-static struct qcom_icc_node qhm_snoc_cfg = {
-	.id = SHIKRA_MASTER_SNOC_CFG,
-	.name = "qhm_snoc_cfg",
-	.buswidth = 4,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qhm_snoc_cfg_links),
-	.links = qhm_snoc_cfg_links,
-};
-
-static const u16 qhm_tic_links[] = {
-	SHIKRA_SLAVE_APPSS,
-	SHIKRA_SLAVE_MCUSS,
-	SHIKRA_SLAVE_WCSS,
-	SHIKRA_SLAVE_MEMNOC_SF,
-	SHIKRA_SNOC_CNOC_SLV,
-	SHIKRA_SLAVE_BOOTIMEM,
-	SHIKRA_SLAVE_OCIMEM,
-	SHIKRA_SLAVE_PIMEM,
-	SHIKRA_SLAVE_QDSS_STM,
-	SHIKRA_SLAVE_TCU,
-};
-
-static struct qcom_icc_node qhm_tic = {
-	.id = SHIKRA_MASTER_TIC,
-	.name = "qhm_tic",
-	.buswidth = 4,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qhm_tic_links),
-	.links = qhm_tic_links,
-};
-
-static const u16 qnm_anoc_snoc_links[] = {
-	SHIKRA_SLAVE_MEMNOC_SF,
-};
-
-static struct qcom_icc_node qnm_anoc_snoc = {
-	.id = SHIKRA_MASTER_ANOC_SNOC,
-	.name = "qnm_anoc_snoc",
-	.buswidth = 16,
-	.mas_rpm_id = 110,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qnm_anoc_snoc_links),
-	.links = qnm_anoc_snoc_links,
-};
-
-static const u16 qnm_memnoc_pcie_links[] = {
-	SHIKRA_SLAVE_PCIE2_0,
-};
-
-static struct qcom_icc_node qnm_memnoc_pcie = {
-	.id = SHIKRA_MASTER_MEMNOC_PCIE,
-	.name = "qnm_memnoc_pcie",
-	.buswidth = 8,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qnm_memnoc_pcie_links),
-	.links = qnm_memnoc_pcie_links,
-};
-
-static const u16 qnm_memnoc_snoc_links[] = {
-	SHIKRA_SLAVE_APPSS,
-	SHIKRA_SLAVE_MCUSS,
-	SHIKRA_SLAVE_WCSS,
-	SHIKRA_SNOC_CNOC_SLV,
-	SHIKRA_SLAVE_BOOTIMEM,
-	SHIKRA_SLAVE_OCIMEM,
-	SHIKRA_SLAVE_PIMEM,
-	SHIKRA_SLAVE_QDSS_STM,
-	SHIKRA_SLAVE_TCU,
-};
-
-static struct qcom_icc_node qnm_memnoc_snoc = {
-	.id = SHIKRA_MASTER_MEMNOC_SNOC,
-	.name = "qnm_memnoc_snoc",
-	.buswidth = 8,
-	.mas_rpm_id = 184,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qnm_memnoc_snoc_links),
-	.links = qnm_memnoc_snoc_links,
-};
-
-static const u16 qxm_pimem_links[] = {
-	SHIKRA_SLAVE_MEMNOC_SF,
-	SHIKRA_SLAVE_OCIMEM,
-};
-
-static struct qcom_icc_node qxm_pimem = {
-	.id = SHIKRA_MASTER_PIMEM,
-	.name = "qxm_pimem",
-	.buswidth = 8,
-	.qos.ap_owned = true,
-	.qos.qos_port = 14,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 2,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qxm_pimem_links),
-	.links = qxm_pimem_links,
-};
-
-static const u16 xm_pcie2_0_links[] = {
-	SHIKRA_SLAVE_PCIE_MEMNOC,
-};
-
-static struct qcom_icc_node xm_pcie2_0 = {
-	.id = SHIKRA_MASTER_PCIE2_0,
-	.name = "xm_pcie2_0",
-	.buswidth = 8,
-	.qos.ap_owned = true,
-	.qos.qos_port = 21,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 2,
-	.mas_rpm_id = 186,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(xm_pcie2_0_links),
-	.links = xm_pcie2_0_links,
-};
-
-static const u16 qhm_qdss_bam_links[] = {
-	SHIKRA_SLAVE_ANOC_SNOC,
-};
-
-static struct qcom_icc_node qhm_qdss_bam = {
-	.id = SHIKRA_MASTER_QDSS_BAM,
-	.name = "qhm_qdss_bam",
-	.buswidth = 4,
-	.qos.ap_owned = true,
-	.qos.qos_port = 2,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 2,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qhm_qdss_bam_links),
-	.links = qhm_qdss_bam_links,
-};
-
-static const u16 qhm_qpic_links[] = {
-	SHIKRA_SLAVE_ANOC_SNOC,
-};
-
-static struct qcom_icc_node qhm_qpic = {
-	.id = SHIKRA_MASTER_QPIC,
-	.name = "qhm_qpic",
-	.buswidth = 4,
-	.qos.ap_owned = true,
-	.qos.qos_port = 1,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 2,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qhm_qpic_links),
-	.links = qhm_qpic_links,
-};
-
-static const u16 qhm_qup0_links[] = {
-	SHIKRA_SLAVE_ANOC_SNOC,
-};
-
-static struct qcom_icc_node qhm_qup0 = {
-	.id = SHIKRA_MASTER_QUP_0,
-	.name = "qhm_qup0",
-	.buswidth = 4,
-	.qos.ap_owned = true,
-	.qos.qos_port = 0,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 2,
-	.mas_rpm_id = 166,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qhm_qup0_links),
-	.links = qhm_qup0_links,
-};
-
-static const u16 qnm_cnoc_snoc_links[] = {
-	SHIKRA_SLAVE_ANOC_SNOC,
-};
-
-static struct qcom_icc_node qnm_cnoc_snoc = {
-	.id = SHIKRA_CNOC_SNOC_MAS,
-	.name = "qnm_cnoc_snoc",
-	.buswidth = 4,
-	.qos.ap_owned = true,
-	.qos.qos_port = 7,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 2,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qnm_cnoc_snoc_links),
-	.links = qnm_cnoc_snoc_links,
-};
-
-static const u16 qxm_audio_links[] = {
-	SHIKRA_SLAVE_ANOC_SNOC,
-};
-
-static struct qcom_icc_node qxm_audio = {
-	.id = SHIKRA_MASTER_AUDIO,
-	.name = "qxm_audio",
-	.buswidth = 8,
-	.qos.ap_owned = true,
-	.qos.qos_port = 22,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 3,
-	.mas_rpm_id = 78,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(qxm_audio_links),
-	.links = qxm_audio_links,
-};
-
-static const u16 xm_emac_0_links[] = {
-	SHIKRA_SLAVE_ANOC_SNOC,
-};
-
-static struct qcom_icc_node xm_emac_0 = {
-	.id = SHIKRA_MASTER_EMAC_0,
-	.name = "xm_emac_0",
-	.buswidth = 8,
-	.qos.ap_owned = true,
-	.qos.qos_port = 19,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 2,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(xm_emac_0_links),
-	.links = xm_emac_0_links,
-};
-
-static const u16 xm_emac_1_links[] = {
-	SHIKRA_SLAVE_ANOC_SNOC,
-};
-
-static struct qcom_icc_node xm_emac_1 = {
-	.id = SHIKRA_MASTER_EMAC_1,
-	.name = "xm_emac_1",
-	.buswidth = 8,
-	.qos.ap_owned = true,
-	.qos.qos_port = 20,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 2,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(xm_emac_1_links),
-	.links = xm_emac_1_links,
-};
-
-static const u16 xm_qdss_etr_links[] = {
-	SHIKRA_SLAVE_ANOC_SNOC,
-};
-
-static struct qcom_icc_node xm_qdss_etr = {
-	.id = SHIKRA_MASTER_QDSS_ETR,
-	.name = "xm_qdss_etr",
-	.buswidth = 8,
-	.qos.ap_owned = true,
-	.qos.qos_port = 11,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 2,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(xm_qdss_etr_links),
-	.links = xm_qdss_etr_links,
-};
-
-static const u16 xm_sdc1_links[] = {
-	SHIKRA_SLAVE_ANOC_SNOC,
-};
-
-static struct qcom_icc_node xm_sdc1 = {
-	.id = SHIKRA_MASTER_SDCC_1,
-	.name = "xm_sdc1",
-	.buswidth = 8,
-	.qos.ap_owned = true,
-	.qos.qos_port = 13,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 2,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(xm_sdc1_links),
-	.links = xm_sdc1_links,
-};
-
-static const u16 xm_sdc2_links[] = {
-	SHIKRA_SLAVE_ANOC_SNOC,
-};
-
-static struct qcom_icc_node xm_sdc2 = {
-	.id = SHIKRA_MASTER_SDCC_2,
-	.name = "xm_sdc2",
-	.buswidth = 8,
-	.qos.ap_owned = true,
-	.qos.qos_port = 17,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 2,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(xm_sdc2_links),
-	.links = xm_sdc2_links,
-};
-
-static const u16 xm_usb2_0_links[] = {
-	SHIKRA_SLAVE_ANOC_SNOC,
-};
-
-static struct qcom_icc_node xm_usb2_0 = {
-	.id = SHIKRA_MASTER_USB2_0,
-	.name = "xm_usb2_0",
-	.buswidth = 8,
-	.qos.ap_owned = true,
-	.qos.qos_port = 24,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 2,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(xm_usb2_0_links),
-	.links = xm_usb2_0_links,
-};
-
-static const u16 xm_usb3_0_links[] = {
-	SHIKRA_SLAVE_ANOC_SNOC,
-};
-
-static struct qcom_icc_node xm_usb3_0 = {
-	.id = SHIKRA_MASTER_USB3,
-	.name = "xm_usb3_0",
-	.buswidth = 8,
-	.qos.ap_owned = true,
-	.qos.qos_port = 18,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 2,
-	.mas_rpm_id = -1,
-	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(xm_usb3_0_links),
-	.links = xm_usb3_0_links,
-};
-
-static const u16 crypto_c0_links[] = {
-	SHIKRA_SLAVE_ANOC_SNOC,
+	.num_links = 1,
+	.links = { SLAVE_QUP_CORE_0 },
+};
+
+static struct qcom_icc_qosbox crypto_c0_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x61000 },
+	.config = &(struct qos_config) {
+		.prio = 2,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
 };
 
 static struct qcom_icc_node crypto_c0 = {
-	.id = SHIKRA_MASTER_CRYPTO_CORE0,
 	.name = "crypto_c0",
+	.id = MASTER_CRYPTO_CORE0,
+	.channels = 1,
 	.buswidth = 8,
-	.qos.ap_owned = true,
-	.qos.qos_port = 16,
-	.qos.urg_fwd_en = false,
-	.qos.qos_mode = NOC_QOS_MODE_FIXED,
-	.qos.areq_prio = 2,
-	.mas_rpm_id = 23,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &crypto_c0_qos,
+	.mas_rpm_id = ICBID_MASTER_CRYPTO_CORE0,
 	.slv_rpm_id = -1,
-	.num_links = ARRAY_SIZE(crypto_c0_links),
-	.links = crypto_c0_links,
+	.num_links = 1,
+	.links = { SLAVE_ANOC_SNOC },
 };
 
-/* Slave nodes */
+static struct qcom_icc_node qnm_snoc_cnoc = {
+	.name = "qnm_snoc_cnoc",
+	.id = SNOC_CNOC_MAS,
+	.channels = 1,
+	.buswidth = 8,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 48,
+	.links = { SLAVE_AHB2PHY_USB, SLAVE_APSS_THROTTLE_CFG,
+		   SLAVE_AUDIO, SLAVE_BOOT_ROM,
+		   SLAVE_CAMERA_NRT_THROTTLE_CFG, SLAVE_CAMERA_CFG,
+		   SLAVE_CDSP_THROTTLE_CFG, SLAVE_CLK_CTL,
+		   SLAVE_DSP_CFG, SLAVE_RBCPR_CX_CFG,
+		   SLAVE_RBCPR_MX_CFG, SLAVE_CRYPTO_0_CFG,
+		   SLAVE_DDR_SS_CFG, SLAVE_DISPLAY_CFG,
+		   SLAVE_EMAC0_CFG, SLAVE_EMAC1_CFG,
+		   SLAVE_GPU_CFG, SLAVE_GPU_THROTTLE_CFG,
+		   SLAVE_HWKM, SLAVE_IMEM_CFG,
+		   SLAVE_MAPSS, SLAVE_MDSP_MPU_CFG,
+		   SLAVE_MESSAGE_RAM, SLAVE_MSS,
+		   SLAVE_PCIE_CFG, SLAVE_PDM,
+		   SLAVE_PIMEM_CFG, SLAVE_PKA_WRAPPER_CFG,
+		   SLAVE_PMIC_ARB, SLAVE_QDSS_CFG,
+		   SLAVE_QM_CFG, SLAVE_QM_MPU_CFG,
+		   SLAVE_QPIC, SLAVE_QUP_0,
+		   SLAVE_RPM, SLAVE_SDCC_1,
+		   SLAVE_SDCC_2, SLAVE_SECURITY,
+		   SLAVE_SNOC_CFG, SNOC_SF_THROTTLE_CFG,
+		   SLAVE_TLMM, SLAVE_TSCSS,
+		   SLAVE_USB2, SLAVE_USB3,
+		   SLAVE_VENUS_CFG, SLAVE_VENUS_THROTTLE_CFG,
+		   SLAVE_VSENSE_CTRL_CFG, SLAVE_SERVICE_CNOC },
+};
+
+static struct qcom_icc_node xm_dap = {
+	.name = "xm_dap",
+	.id = MASTER_QDSS_DAP,
+	.channels = 1,
+	.buswidth = 8,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 48,
+	.links = { SLAVE_AHB2PHY_USB, SLAVE_APSS_THROTTLE_CFG,
+		   SLAVE_AUDIO, SLAVE_BOOT_ROM,
+		   SLAVE_CAMERA_NRT_THROTTLE_CFG, SLAVE_CAMERA_CFG,
+		   SLAVE_CDSP_THROTTLE_CFG, SLAVE_CLK_CTL,
+		   SLAVE_DSP_CFG, SLAVE_RBCPR_CX_CFG,
+		   SLAVE_RBCPR_MX_CFG, SLAVE_CRYPTO_0_CFG,
+		   SLAVE_DDR_SS_CFG, SLAVE_DISPLAY_CFG,
+		   SLAVE_EMAC0_CFG, SLAVE_EMAC1_CFG,
+		   SLAVE_GPU_CFG, SLAVE_GPU_THROTTLE_CFG,
+		   SLAVE_HWKM, SLAVE_IMEM_CFG,
+		   SLAVE_MAPSS, SLAVE_MDSP_MPU_CFG,
+		   SLAVE_MESSAGE_RAM, SLAVE_MSS,
+		   SLAVE_PCIE_CFG, SLAVE_PDM,
+		   SLAVE_PIMEM_CFG, SLAVE_PKA_WRAPPER_CFG,
+		   SLAVE_PMIC_ARB, SLAVE_QDSS_CFG,
+		   SLAVE_QM_CFG, SLAVE_QM_MPU_CFG,
+		   SLAVE_QPIC, SLAVE_QUP_0,
+		   SLAVE_RPM, SLAVE_SDCC_1,
+		   SLAVE_SDCC_2, SLAVE_SECURITY,
+		   SLAVE_SNOC_CFG, SNOC_SF_THROTTLE_CFG,
+		   SLAVE_TLMM, SLAVE_TSCSS,
+		   SLAVE_USB2, SLAVE_USB3,
+		   SLAVE_VENUS_CFG, SLAVE_VENUS_THROTTLE_CFG,
+		   SLAVE_VSENSE_CTRL_CFG, SLAVE_SERVICE_CNOC },
+};
+
+static struct qcom_icc_node llcc_mc = {
+	.name = "llcc_mc",
+	.id = MASTER_LLCC,
+	.channels = 2,
+	.buswidth = 4,
+	.mas_rpm_id = ICBID_MASTER_LLCC,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_EBI_CH0 },
+};
+
+static struct qcom_icc_qosbox qnm_gpu_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x2e000 },
+	.config = &(struct qos_config) {
+		.prio = 0,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
+};
+
+static struct qcom_icc_node qnm_gpu = {
+	.name = "qnm_gpu",
+	.id = MASTER_GRAPHICS_3D,
+	.channels = 1,
+	.buswidth = 16,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &qnm_gpu_qos,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.perf_mode_mask = 0x4,
+	.num_links = 3,
+	.links = { SLAVE_LLCC, SLAVE_MEMNOC_SNOC,
+		   SLAVE_MEM_NOC_PCIE_SNOC },
+};
+
+static struct qcom_icc_qosbox qnm_mnoc_hf_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x2f000 },
+	.config = &(struct qos_config) {
+		.prio = 0,
+		.urg_fwd = 1,
+		.prio_fwd_disable = 0,
+	},
+};
+
+static struct qcom_icc_node qnm_mnoc_hf = {
+	.name = "qnm_mnoc_hf",
+	.id = MASTER_MNOC_HF_MEM_NOC,
+	.channels = 1,
+	.buswidth = 16,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &qnm_mnoc_hf_qos,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 3,
+	.links = { SLAVE_LLCC, SLAVE_MEMNOC_SNOC,
+		   SLAVE_MEM_NOC_PCIE_SNOC },
+};
+
+static struct qcom_icc_qosbox qnm_pcie_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x2c000 },
+	.config = &(struct qos_config) {
+		.prio = 0,
+		.urg_fwd = 1,
+		.prio_fwd_disable = 0,
+	},
+};
+
+static struct qcom_icc_node qnm_pcie = {
+	.name = "qnm_pcie",
+	.id = MASTER_ANOC_PCIE_MEM_NOC,
+	.channels = 1,
+	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &qnm_pcie_qos,
+	.mas_rpm_id = ICBID_MASTER_ANOC_PCIE_MEM_NOC,
+	.slv_rpm_id = -1,
+	.num_links = 2,
+	.links = { SLAVE_LLCC, SLAVE_MEMNOC_SNOC },
+};
+
+static struct qcom_icc_qosbox qnm_snoc_sf_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x2b000 },
+	.config = &(struct qos_config) {
+		.prio = 0,
+		.urg_fwd = 1,
+		.prio_fwd_disable = 0,
+	},
+};
+
+static struct qcom_icc_node qnm_snoc_sf = {
+	.name = "qnm_snoc_sf",
+	.id = MASTER_SNOC_SF_MEM_NOC,
+	.channels = 1,
+	.buswidth = 16,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &qnm_snoc_sf_qos,
+	.mas_rpm_id = ICBID_MASTER_SNOC_SF_MEM_NOC,
+	.slv_rpm_id = -1,
+	.num_links = 3,
+	.links = { SLAVE_LLCC, SLAVE_MEMNOC_SNOC,
+		   SLAVE_MEM_NOC_PCIE_SNOC },
+};
+
+static struct qcom_icc_qosbox xm_apps_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x2d000 },
+	.config = &(struct qos_config) {
+		.prio = 0,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
+};
+
+static struct qcom_icc_node xm_apps = {
+	.name = "xm_apps",
+	.id = MASTER_AMPSS_M0,
+	.channels = 1,
+	.buswidth = 16,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &xm_apps_qos,
+	.mas_rpm_id = ICBID_MASTER_APPSS_PROC,
+	.slv_rpm_id = -1,
+	.perf_mode_mask = 0x2,
+	.num_links = 3,
+	.links = { SLAVE_LLCC, SLAVE_MEMNOC_SNOC,
+		   SLAVE_MEM_NOC_PCIE_SNOC },
+};
+
+static struct qcom_icc_qosbox xm_tcu_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x2a000 },
+	.config = &(struct qos_config) {
+		.prio = 6,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
+};
+
+static struct qcom_icc_node xm_tcu = {
+	.name = "xm_tcu",
+	.id = MASTER_SYS_TCU,
+	.channels = 1,
+	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &xm_tcu_qos,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 2,
+	.links = { SLAVE_LLCC, SLAVE_MEMNOC_SNOC },
+};
+
+static struct qcom_icc_qosbox qnm_camera_nrt_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x54000 },
+	.config = &(struct qos_config) {
+		.prio = 3,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
+};
+
+static struct qcom_icc_node qnm_camera_nrt = {
+	.name = "qnm_camera_nrt",
+	.id = MASTER_CAMNOC_SF,
+	.channels = 1,
+	.buswidth = 32,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &qnm_camera_nrt_qos,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_MMNRT_VIRT },
+};
+
+static struct qcom_icc_qosbox qnm_camera_rt_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x5a000 },
+	.config = &(struct qos_config) {
+		.prio = 0,
+		.urg_fwd = 1,
+		.prio_fwd_disable = 0,
+	},
+};
+
+static struct qcom_icc_node qnm_camera_rt = {
+	.name = "qnm_camera_rt",
+	.id = MASTER_CAMNOC_HF,
+	.channels = 1,
+	.buswidth = 32,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &qnm_camera_rt_qos,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_MM_MEMNOC },
+};
+
+static struct qcom_icc_qosbox qxm_mdp0_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x55000 },
+	.config = &(struct qos_config) {
+		.prio = 0,
+		.urg_fwd = 1,
+		.prio_fwd_disable = 0,
+	},
+};
+
+static struct qcom_icc_node qxm_mdp0 = {
+	.name = "qxm_mdp0",
+	.id = MASTER_MDP_PORT0,
+	.channels = 1,
+	.buswidth = 16,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &qxm_mdp0_qos,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_MM_MEMNOC },
+};
+
+static struct qcom_icc_node mmrt_virt_master = {
+	.name = "mmrt_virt_master",
+	.id = MASTER_MMRT_VIRT,
+	.channels = 1,
+	.buswidth = 16,
+	.noc_ops = &qcom_qnoc4_ops,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_MM_MEMNOC },
+};
+
+static struct qcom_icc_qosbox qxm_venus0_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x59000 },
+	.config = &(struct qos_config) {
+		.prio = 0,
+		.urg_fwd = 1,
+		.prio_fwd_disable = 0,
+	},
+};
+
+static struct qcom_icc_node qxm_venus0 = {
+	.name = "qxm_venus0",
+	.id = MASTER_VIDEO_P0,
+	.channels = 1,
+	.buswidth = 16,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &qxm_venus0_qos,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_MMNRT_VIRT },
+};
+
+static struct qcom_icc_qosbox qxm_venus_cpu_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x5d000 },
+	.config = &(struct qos_config) {
+		.prio = 4,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
+};
+
+static struct qcom_icc_node qxm_venus_cpu = {
+	.name = "qxm_venus_cpu",
+	.id = MASTER_VIDEO_PROC,
+	.channels = 1,
+	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &qxm_venus_cpu_qos,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_MMNRT_VIRT },
+};
+
+static struct qcom_icc_node qhm_snoc_cfg = {
+	.name = "qhm_snoc_cfg",
+	.id = MASTER_SNOC_CFG,
+	.channels = 1,
+	.buswidth = 4,
+	.noc_ops = &qcom_qnoc4_ops,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_SERVICE_SNOC },
+};
+
+static struct qcom_icc_node qhm_tic = {
+	.name = "qhm_tic",
+	.id = MASTER_TIC,
+	.channels = 1,
+	.buswidth = 4,
+	.noc_ops = &qcom_qnoc4_ops,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 10,
+	.links = { SLAVE_APPSS, SLAVE_MCUSS,
+		   SLAVE_WCSS, SLAVE_MEMNOC_SF,
+		   SNOC_CNOC_SLV, SLAVE_BOOTIMEM,
+		   SLAVE_OCIMEM, SLAVE_PIMEM,
+		   SLAVE_QDSS_STM, SLAVE_TCU },
+};
+
+static struct qcom_icc_node qnm_anoc_snoc = {
+	.name = "qnm_anoc_snoc",
+	.id = MASTER_ANOC_SNOC,
+	.channels = 1,
+	.buswidth = 16,
+	.noc_ops = &qcom_qnoc4_ops,
+	.mas_rpm_id = ICBID_MASTER_ANOC_SNOC,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_MEMNOC_SF },
+};
+
+static struct qcom_icc_node qnm_memnoc_pcie = {
+	.name = "qnm_memnoc_pcie",
+	.id = MASTER_MEMNOC_PCIE,
+	.channels = 1,
+	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_PCIE2_0 },
+};
+
+static struct qcom_icc_node qnm_memnoc_snoc = {
+	.name = "qnm_memnoc_snoc",
+	.id = MASTER_MEMNOC_SNOC,
+	.channels = 1,
+	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
+	.mas_rpm_id = ICBID_MASTER_MEMNOC_SNOC,
+	.slv_rpm_id = -1,
+	.num_links = 9,
+	.links = { SLAVE_APPSS, SLAVE_MCUSS,
+		   SLAVE_WCSS, SNOC_CNOC_SLV,
+		   SLAVE_BOOTIMEM, SLAVE_OCIMEM,
+		   SLAVE_PIMEM, SLAVE_QDSS_STM,
+		   SLAVE_TCU },
+};
+
+static struct qcom_icc_qosbox qxm_pimem_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x5f000 },
+	.config = &(struct qos_config) {
+		.prio = 2,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
+};
+
+static struct qcom_icc_node qxm_pimem = {
+	.name = "qxm_pimem",
+	.id = MASTER_PIMEM,
+	.channels = 1,
+	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &qxm_pimem_qos,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 2,
+	.links = { SLAVE_MEMNOC_SF, SLAVE_OCIMEM },
+};
+
+static struct qcom_icc_qosbox xm_pcie2_0_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x66000 },
+	.config = &(struct qos_config) {
+		.prio = 2,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
+};
+
+static struct qcom_icc_node xm_pcie2_0 = {
+	.name = "xm_pcie2_0",
+	.id = MASTER_PCIE2_0,
+	.channels = 1,
+	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &xm_pcie2_0_qos,
+	.mas_rpm_id = ICBID_MASTER_PCIE2_0,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_PCIE_MEMNOC },
+};
+
+static struct qcom_icc_qosbox qhm_qdss_bam_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x53000 },
+	.config = &(struct qos_config) {
+		.prio = 2,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
+};
+
+static struct qcom_icc_node qhm_qdss_bam = {
+	.name = "qhm_qdss_bam",
+	.id = MASTER_QDSS_BAM,
+	.channels = 1,
+	.buswidth = 4,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &qhm_qdss_bam_qos,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_ANOC_SNOC },
+};
+
+static struct qcom_icc_qosbox qhm_qpic_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x52000 },
+	.config = &(struct qos_config) {
+		.prio = 2,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
+};
+
+static struct qcom_icc_node qhm_qpic = {
+	.name = "qhm_qpic",
+	.id = MASTER_QPIC,
+	.channels = 1,
+	.buswidth = 4,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &qhm_qpic_qos,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_ANOC_SNOC },
+};
+
+static struct qcom_icc_qosbox qhm_qup0_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x51000 },
+	.config = &(struct qos_config) {
+		.prio = 2,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
+};
+
+static struct qcom_icc_node qhm_qup0 = {
+	.name = "qhm_qup0",
+	.id = MASTER_QUP_0,
+	.channels = 1,
+	.buswidth = 4,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &qhm_qup0_qos,
+	.mas_rpm_id = ICBID_MASTER_QUP_0,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_ANOC_SNOC },
+};
+
+static struct qcom_icc_qosbox qnm_cnoc_snoc_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x58000 },
+	.config = &(struct qos_config) {
+		.prio = 2,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
+};
+
+static struct qcom_icc_node qnm_cnoc_snoc = {
+	.name = "qnm_cnoc_snoc",
+	.id = CNOC_SNOC_MAS,
+	.channels = 1,
+	.buswidth = 4,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &qnm_cnoc_snoc_qos,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_ANOC_SNOC },
+};
+
+static struct qcom_icc_qosbox qxm_audio_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x67000 },
+	.config = &(struct qos_config) {
+		.prio = 3,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
+};
+
+static struct qcom_icc_node qxm_audio = {
+	.name = "qxm_audio",
+	.id = MASTER_AUDIO,
+	.channels = 1,
+	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &qxm_audio_qos,
+	.mas_rpm_id = ICBID_MASTER_AUDIO,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_ANOC_SNOC },
+};
+
+static struct qcom_icc_qosbox xm_emac_0_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x64000 },
+	.config = &(struct qos_config) {
+		.prio = 2,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
+};
+
+static struct qcom_icc_node xm_emac_0 = {
+	.name = "xm_emac_0",
+	.id = MASTER_EMAC_0,
+	.channels = 1,
+	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &xm_emac_0_qos,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_ANOC_SNOC },
+};
+
+static struct qcom_icc_qosbox xm_emac_1_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x65000 },
+	.config = &(struct qos_config) {
+		.prio = 2,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
+};
+
+static struct qcom_icc_node xm_emac_1 = {
+	.name = "xm_emac_1",
+	.id = MASTER_EMAC_1,
+	.channels = 1,
+	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &xm_emac_1_qos,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_ANOC_SNOC },
+};
+
+static struct qcom_icc_qosbox xm_qdss_etr_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x5c000 },
+	.config = &(struct qos_config) {
+		.prio = 2,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
+};
+
+static struct qcom_icc_node xm_qdss_etr = {
+	.name = "xm_qdss_etr",
+	.id = MASTER_QDSS_ETR,
+	.channels = 1,
+	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &xm_qdss_etr_qos,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_ANOC_SNOC },
+};
+
+static struct qcom_icc_qosbox xm_sdc1_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x5e000 },
+	.config = &(struct qos_config) {
+		.prio = 2,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
+};
+
+static struct qcom_icc_node xm_sdc1 = {
+	.name = "xm_sdc1",
+	.id = MASTER_SDCC_1,
+	.channels = 1,
+	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &xm_sdc1_qos,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_ANOC_SNOC },
+};
+
+static struct qcom_icc_qosbox xm_sdc2_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x62000 },
+	.config = &(struct qos_config) {
+		.prio = 2,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
+};
+
+static struct qcom_icc_node xm_sdc2 = {
+	.name = "xm_sdc2",
+	.id = MASTER_SDCC_2,
+	.channels = 1,
+	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &xm_sdc2_qos,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_ANOC_SNOC },
+};
+
+static struct qcom_icc_qosbox xm_usb2_0_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x69000 },
+	.config = &(struct qos_config) {
+		.prio = 2,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
+};
+
+static struct qcom_icc_node xm_usb2_0 = {
+	.name = "xm_usb2_0",
+	.id = MASTER_USB2_0,
+	.channels = 1,
+	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &xm_usb2_0_qos,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_ANOC_SNOC },
+};
+
+static struct qcom_icc_qosbox xm_usb3_0_qos = {
+	.regs = icc_qnoc_qos_regs[ICC_QNOC_QOSGEN_TYPE_RPMH],
+	.num_ports = 1,
+	.offsets = { 0x63000 },
+	.config = &(struct qos_config) {
+		.prio = 2,
+		.urg_fwd = 0,
+		.prio_fwd_disable = 1,
+	},
+};
+
+static struct qcom_icc_node xm_usb3_0 = {
+	.name = "xm_usb3_0",
+	.id = MASTER_USB3,
+	.channels = 1,
+	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
+	.qosbox = &xm_usb3_0_qos,
+	.mas_rpm_id = -1,
+	.slv_rpm_id = -1,
+	.num_links = 1,
+	.links = { SLAVE_ANOC_SNOC },
+};
+
 static struct qcom_icc_node qup0_core_slave = {
-	.id = SHIKRA_SLAVE_QUP_CORE_0,
 	.name = "qup0_core_slave",
+	.id = SLAVE_QUP_CORE_0,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
-	.slv_rpm_id = 264,
+	.slv_rpm_id = ICBID_SLAVE_QUP_CORE_0,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_ahb2phy_usb = {
-	.id = SHIKRA_SLAVE_AHB2PHY_USB,
 	.name = "qhs_ahb2phy_usb",
+	.id = SLAVE_AHB2PHY_USB,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_apss_throttle_cfg = {
-	.id = SHIKRA_SLAVE_APSS_THROTTLE_CFG,
 	.name = "qhs_apss_throttle_cfg",
+	.id = SLAVE_APSS_THROTTLE_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_audio = {
-	.id = SHIKRA_SLAVE_AUDIO,
 	.name = "qhs_audio",
+	.id = SLAVE_AUDIO,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_boot_rom = {
-	.id = SHIKRA_SLAVE_BOOT_ROM,
 	.name = "qhs_boot_rom",
+	.id = SLAVE_BOOT_ROM,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_camera_nrt_throttle_cfg = {
-	.id = SHIKRA_SLAVE_CAMERA_NRT_THROTTLE_CFG,
 	.name = "qhs_camera_nrt_throttle_cfg",
+	.id = SLAVE_CAMERA_NRT_THROTTLE_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_camera_ss_cfg = {
-	.id = SHIKRA_SLAVE_CAMERA_CFG,
 	.name = "qhs_camera_ss_cfg",
+	.id = SLAVE_CAMERA_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_cdsp_throttle_cfg = {
-	.id = SHIKRA_SLAVE_CDSP_THROTTLE_CFG,
 	.name = "qhs_cdsp_throttle_cfg",
+	.id = SLAVE_CDSP_THROTTLE_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_clk_ctl = {
-	.id = SHIKRA_SLAVE_CLK_CTL,
 	.name = "qhs_clk_ctl",
+	.id = SLAVE_CLK_CTL,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_compute_dsp_cfg = {
-	.id = SHIKRA_SLAVE_DSP_CFG,
 	.name = "qhs_compute_dsp_cfg",
+	.id = SLAVE_DSP_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_cpr_cx = {
-	.id = SHIKRA_SLAVE_RBCPR_CX_CFG,
 	.name = "qhs_cpr_cx",
+	.id = SLAVE_RBCPR_CX_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_cpr_mx = {
-	.id = SHIKRA_SLAVE_RBCPR_MX_CFG,
 	.name = "qhs_cpr_mx",
+	.id = SLAVE_RBCPR_MX_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_crypto0_cfg = {
-	.id = SHIKRA_SLAVE_CRYPTO_0_CFG,
 	.name = "qhs_crypto0_cfg",
+	.id = SLAVE_CRYPTO_0_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_ddr_ss_cfg = {
-	.id = SHIKRA_SLAVE_DDR_SS_CFG,
 	.name = "qhs_ddr_ss_cfg",
+	.id = SLAVE_DDR_SS_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_disp_ss_cfg = {
-	.id = SHIKRA_SLAVE_DISPLAY_CFG,
 	.name = "qhs_disp_ss_cfg",
+	.id = SLAVE_DISPLAY_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_emac0_cfg = {
-	.id = SHIKRA_SLAVE_EMAC0_CFG,
 	.name = "qhs_emac0_cfg",
+	.id = SLAVE_EMAC0_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_emac1_cfg = {
-	.id = SHIKRA_SLAVE_EMAC1_CFG,
 	.name = "qhs_emac1_cfg",
+	.id = SLAVE_EMAC1_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_gpu_cfg = {
-	.id = SHIKRA_SLAVE_GPU_CFG,
 	.name = "qhs_gpu_cfg",
+	.id = SLAVE_GPU_CFG,
 	.channels = 1,
 	.buswidth = 8,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_gpu_throttle_cfg = {
-	.id = SHIKRA_SLAVE_GPU_THROTTLE_CFG,
 	.name = "qhs_gpu_throttle_cfg",
+	.id = SLAVE_GPU_THROTTLE_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_hwkm = {
-	.id = SHIKRA_SLAVE_HWKM,
 	.name = "qhs_hwkm",
+	.id = SLAVE_HWKM,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_imem_cfg = {
-	.id = SHIKRA_SLAVE_IMEM_CFG,
 	.name = "qhs_imem_cfg",
+	.id = SLAVE_IMEM_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_mapss = {
-	.id = SHIKRA_SLAVE_MAPSS,
 	.name = "qhs_mapss",
+	.id = SLAVE_MAPSS,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_mdsp_mpu_cfg = {
-	.id = SHIKRA_SLAVE_MDSP_MPU_CFG,
 	.name = "qhs_mdsp_mpu_cfg",
+	.id = SLAVE_MDSP_MPU_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_mesg_ram = {
-	.id = SHIKRA_SLAVE_MESSAGE_RAM,
 	.name = "qhs_mesg_ram",
+	.id = SLAVE_MESSAGE_RAM,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_mss = {
-	.id = SHIKRA_SLAVE_MSS,
 	.name = "qhs_mss",
+	.id = SLAVE_MSS,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_pcie_cfg = {
-	.id = SHIKRA_SLAVE_PCIE_CFG,
 	.name = "qhs_pcie_cfg",
+	.id = SLAVE_PCIE_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_pdm = {
-	.id = SHIKRA_SLAVE_PDM,
 	.name = "qhs_pdm",
+	.id = SLAVE_PDM,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_pimem_cfg = {
-	.id = SHIKRA_SLAVE_PIMEM_CFG,
 	.name = "qhs_pimem_cfg",
+	.id = SLAVE_PIMEM_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_pka_wrapper = {
-	.id = SHIKRA_SLAVE_PKA_WRAPPER_CFG,
 	.name = "qhs_pka_wrapper",
+	.id = SLAVE_PKA_WRAPPER_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_pmic_arb = {
-	.id = SHIKRA_SLAVE_PMIC_ARB,
 	.name = "qhs_pmic_arb",
+	.id = SLAVE_PMIC_ARB,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_qdss_cfg = {
-	.id = SHIKRA_SLAVE_QDSS_CFG,
 	.name = "qhs_qdss_cfg",
+	.id = SLAVE_QDSS_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_qm_cfg = {
-	.id = SHIKRA_SLAVE_QM_CFG,
 	.name = "qhs_qm_cfg",
+	.id = SLAVE_QM_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_qm_mpu_cfg = {
-	.id = SHIKRA_SLAVE_QM_MPU_CFG,
 	.name = "qhs_qm_mpu_cfg",
+	.id = SLAVE_QM_MPU_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_qpic = {
-	.id = SHIKRA_SLAVE_QPIC,
 	.name = "qhs_qpic",
+	.id = SLAVE_QPIC,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_qup0 = {
-	.id = SHIKRA_SLAVE_QUP_0,
 	.name = "qhs_qup0",
+	.id = SLAVE_QUP_0,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_rpm = {
-	.id = SHIKRA_SLAVE_RPM,
 	.name = "qhs_rpm",
+	.id = SLAVE_RPM,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_sdc1 = {
-	.id = SHIKRA_SLAVE_SDCC_1,
 	.name = "qhs_sdc1",
+	.id = SLAVE_SDCC_1,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_sdc2 = {
-	.id = SHIKRA_SLAVE_SDCC_2,
 	.name = "qhs_sdc2",
+	.id = SLAVE_SDCC_2,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_security = {
-	.id = SHIKRA_SLAVE_SECURITY,
 	.name = "qhs_security",
+	.id = SLAVE_SECURITY,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
-};
-
-static const u16 qhs_snoc_cfg_links[] = {
-	SHIKRA_MASTER_SNOC_CFG,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_snoc_cfg = {
-	.id = SHIKRA_SLAVE_SNOC_CFG,
 	.name = "qhs_snoc_cfg",
+	.id = SLAVE_SNOC_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
 	.num_links = 1,
-	.links = qhs_snoc_cfg_links,
+	.links = { MASTER_SNOC_CFG },
 };
 
 static struct qcom_icc_node qhs_snoc_sf_throttle_cfg = {
-	.id = SHIKRA_SNOC_SF_THROTTLE_CFG,
 	.name = "qhs_snoc_sf_throttle_cfg",
+	.id = SNOC_SF_THROTTLE_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_tlmm = {
-	.id = SHIKRA_SLAVE_TLMM,
 	.name = "qhs_tlmm",
+	.id = SLAVE_TLMM,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_tscss = {
-	.id = SHIKRA_SLAVE_TSCSS,
 	.name = "qhs_tscss",
+	.id = SLAVE_TSCSS,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_usb2 = {
-	.id = SHIKRA_SLAVE_USB2,
 	.name = "qhs_usb2",
+	.id = SLAVE_USB2,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_usb3 = {
-	.id = SHIKRA_SLAVE_USB3,
 	.name = "qhs_usb3",
+	.id = SLAVE_USB3,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_venus_cfg = {
-	.id = SHIKRA_SLAVE_VENUS_CFG,
 	.name = "qhs_venus_cfg",
+	.id = SLAVE_VENUS_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_venus_throttle_cfg = {
-	.id = SHIKRA_SLAVE_VENUS_THROTTLE_CFG,
 	.name = "qhs_venus_throttle_cfg",
+	.id = SLAVE_VENUS_THROTTLE_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_vsense_ctrl_cfg = {
-	.id = SHIKRA_SLAVE_VSENSE_CTRL_CFG,
 	.name = "qhs_vsense_ctrl_cfg",
+	.id = SLAVE_VSENSE_CTRL_CFG,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node srvc_cnoc = {
-	.id = SHIKRA_SLAVE_SERVICE_CNOC,
 	.name = "srvc_cnoc",
+	.id = SLAVE_SERVICE_CNOC,
 	.channels = 1,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node ebi = {
-	.id = SHIKRA_SLAVE_EBI_CH0,
 	.name = "ebi",
+	.id = SLAVE_EBI_CH0,
 	.channels = 2,
 	.buswidth = 4,
 	.mas_rpm_id = -1,
-	.slv_rpm_id = 0,
-};
-
-static const u16 qns_llcc_links[] = {
-	SHIKRA_MASTER_LLCC,
+	.slv_rpm_id = ICBID_SLAVE_EBI1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qns_llcc = {
-	.id = SHIKRA_SLAVE_LLCC,
 	.name = "qns_llcc",
+	.id = SLAVE_LLCC,
 	.channels = 2,
 	.buswidth = 16,
+	.noc_ops = &qcom_qnoc4_ops,
 	.mas_rpm_id = -1,
-	.slv_rpm_id = 312,
+	.slv_rpm_id = ICBID_SLAVE_LLCC,
 	.num_links = 1,
-	.links = qns_llcc_links,
-};
-
-static const u16 qns_memnoc_snoc_links[] = {
-	SHIKRA_MASTER_MEMNOC_SNOC,
+	.links = { MASTER_LLCC },
 };
 
 static struct qcom_icc_node qns_memnoc_snoc = {
-	.id = SHIKRA_SLAVE_MEMNOC_SNOC,
 	.name = "qns_memnoc_snoc",
+	.id = SLAVE_MEMNOC_SNOC,
 	.channels = 1,
 	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
 	.mas_rpm_id = -1,
-	.slv_rpm_id = 314,
+	.slv_rpm_id = ICBID_SLAVE_MEMNOC_SNOC,
 	.num_links = 1,
-	.links = qns_memnoc_snoc_links,
-};
-
-static const u16 qns_pcie_links[] = {
-	SHIKRA_MASTER_MEMNOC_PCIE,
+	.links = { MASTER_MEMNOC_SNOC },
 };
 
 static struct qcom_icc_node qns_pcie = {
-	.id = SHIKRA_SLAVE_MEM_NOC_PCIE_SNOC,
 	.name = "qns_pcie",
+	.id = SLAVE_MEM_NOC_PCIE_SNOC,
 	.channels = 1,
 	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
 	.num_links = 1,
-	.links = qns_pcie_links,
-};
-
-static const u16 mmnrt_virt_slave_links[] = {
-	SHIKRA_MASTER_MMRT_VIRT,
+	.links = { MASTER_MEMNOC_PCIE },
 };
 
 static struct qcom_icc_node mmnrt_virt_slave = {
-	.id = SHIKRA_SLAVE_MMNRT_VIRT,
 	.name = "mmnrt_virt_slave",
+	.id = SLAVE_MMNRT_VIRT,
 	.channels = 1,
 	.buswidth = 16,
+	.noc_ops = &qcom_qnoc4_ops,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
 	.num_links = 1,
-	.links = mmnrt_virt_slave_links,
-};
-
-static const u16 qns_mm_memnoc_links[] = {
-	SHIKRA_MASTER_MNOC_HF_MEM_NOC,
+	.links = { MASTER_MMRT_VIRT },
 };
 
 static struct qcom_icc_node qns_mm_memnoc = {
-	.id = SHIKRA_SLAVE_MM_MEMNOC,
 	.name = "qns_mm_memnoc",
+	.id = SLAVE_MM_MEMNOC,
 	.channels = 1,
 	.buswidth = 16,
+	.noc_ops = &qcom_qnoc4_ops,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
 	.num_links = 1,
-	.links = qns_mm_memnoc_links,
+	.links = { MASTER_MNOC_HF_MEM_NOC },
 };
 
 static struct qcom_icc_node qhs_apss = {
-	.id = SHIKRA_SLAVE_APPSS,
 	.name = "qhs_apss",
+	.id = SLAVE_APPSS,
 	.channels = 1,
 	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_mcuss = {
-	.id = SHIKRA_SLAVE_MCUSS,
 	.name = "qhs_mcuss",
+	.id = SLAVE_MCUSS,
 	.channels = 1,
 	.buswidth = 4,
+	.noc_ops = &qcom_qnoc4_ops,
 	.mas_rpm_id = -1,
-	.slv_rpm_id = 319,
+	.slv_rpm_id = ICBID_SLAVE_MCUSS,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qhs_wcss = {
-	.id = SHIKRA_SLAVE_WCSS,
 	.name = "qhs_wcss",
+	.id = SLAVE_WCSS,
 	.channels = 1,
 	.buswidth = 4,
+	.noc_ops = &qcom_qnoc4_ops,
 	.mas_rpm_id = -1,
-	.slv_rpm_id = 23,
-};
-
-static const u16 qns_memnoc_sf_links[] = {
-	SHIKRA_MASTER_SNOC_SF_MEM_NOC,
+	.slv_rpm_id = ICBID_SLAVE_WCSS,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qns_memnoc_sf = {
-	.id = SHIKRA_SLAVE_MEMNOC_SF,
 	.name = "qns_memnoc_sf",
+	.id = SLAVE_MEMNOC_SF,
 	.channels = 1,
 	.buswidth = 16,
+	.noc_ops = &qcom_qnoc4_ops,
 	.mas_rpm_id = -1,
-	.slv_rpm_id = 313,
+	.slv_rpm_id = ICBID_SLAVE_MEMNOC_SF,
 	.num_links = 1,
-	.links = qns_memnoc_sf_links,
-};
-
-static const u16 qns_snoc_cnoc_links[] = {
-	SHIKRA_SNOC_CNOC_MAS,
+	.links = { MASTER_SNOC_SF_MEM_NOC },
 };
 
 static struct qcom_icc_node qns_snoc_cnoc = {
-	.id = SHIKRA_SNOC_CNOC_SLV,
 	.name = "qns_snoc_cnoc",
+	.id = SNOC_CNOC_SLV,
 	.channels = 1,
 	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
 	.mas_rpm_id = -1,
-	.slv_rpm_id = 25,
+	.slv_rpm_id = ICBID_SLAVE_SNOC_CNOC,
 	.num_links = 1,
-	.links = qns_snoc_cnoc_links,
+	.links = { SNOC_CNOC_MAS },
 };
 
 static struct qcom_icc_node qxs_bootimem = {
-	.id = SHIKRA_SLAVE_BOOTIMEM,
 	.name = "qxs_bootimem",
+	.id = SLAVE_BOOTIMEM,
 	.channels = 1,
 	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qxs_imem = {
-	.id = SHIKRA_SLAVE_OCIMEM,
 	.name = "qxs_imem",
+	.id = SLAVE_OCIMEM,
 	.channels = 1,
 	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
 	.mas_rpm_id = -1,
-	.slv_rpm_id = 26,
+	.slv_rpm_id = ICBID_SLAVE_IMEM,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qxs_pimem = {
-	.id = SHIKRA_SLAVE_PIMEM,
 	.name = "qxs_pimem",
+	.id = SLAVE_PIMEM,
 	.channels = 1,
 	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node srvc_snoc = {
-	.id = SHIKRA_SLAVE_SERVICE_SNOC,
 	.name = "srvc_snoc",
+	.id = SLAVE_SERVICE_SNOC,
 	.channels = 1,
 	.buswidth = 4,
+	.noc_ops = &qcom_qnoc4_ops,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node xs_pcie2_0 = {
-	.id = SHIKRA_SLAVE_PCIE2_0,
 	.name = "xs_pcie2_0",
+	.id = SLAVE_PCIE2_0,
 	.channels = 1,
 	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node xs_qdss_stm = {
-	.id = SHIKRA_SLAVE_QDSS_STM,
 	.name = "xs_qdss_stm",
+	.id = SLAVE_QDSS_STM,
 	.channels = 1,
 	.buswidth = 4,
+	.noc_ops = &qcom_qnoc4_ops,
 	.mas_rpm_id = -1,
-	.slv_rpm_id = 30,
+	.slv_rpm_id = ICBID_SLAVE_QDSS_STM,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node xs_sys_tcu_cfg = {
-	.id = SHIKRA_SLAVE_TCU,
 	.name = "xs_sys_tcu_cfg",
+	.id = SLAVE_TCU,
 	.channels = 1,
 	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
 	.mas_rpm_id = -1,
 	.slv_rpm_id = -1,
-};
-
-static const u16 qns_pcie_memnoc_links[] = {
-	SHIKRA_MASTER_ANOC_PCIE_MEM_NOC,
+	.num_links = 0,
 };
 
 static struct qcom_icc_node qns_pcie_memnoc = {
-	.id = SHIKRA_SLAVE_PCIE_MEMNOC,
 	.name = "qns_pcie_memnoc",
+	.id = SLAVE_PCIE_MEMNOC,
 	.channels = 1,
 	.buswidth = 8,
+	.noc_ops = &qcom_qnoc4_ops,
 	.mas_rpm_id = -1,
-	.slv_rpm_id = 317,
+	.slv_rpm_id = ICBID_SLAVE_PCIE_MEMNOC,
 	.num_links = 1,
-	.links = qns_pcie_memnoc_links,
-};
-
-static const u16 qns_anoc_snoc_links[] = {
-	SHIKRA_MASTER_ANOC_SNOC,
+	.links = { MASTER_ANOC_PCIE_MEM_NOC },
 };
 
 static struct qcom_icc_node qns_anoc_snoc = {
-	.id = SHIKRA_SLAVE_ANOC_SNOC,
 	.name = "qns_anoc_snoc",
+	.id = SLAVE_ANOC_SNOC,
 	.channels = 1,
 	.buswidth = 16,
+	.noc_ops = &qcom_qnoc4_ops,
 	.mas_rpm_id = -1,
-	.slv_rpm_id = 141,
+	.slv_rpm_id = ICBID_SLAVE_ANOC_SNOC,
 	.num_links = 1,
-	.links = qns_anoc_snoc_links,
+	.links = { MASTER_ANOC_SNOC },
 };
 
-/* NoC descriptors */
-static struct qcom_icc_node * const shikra_clk_virt_nodes[] = {
+static struct qcom_icc_node *clk_virt_nodes[] = {
 	[MASTER_QUP_CORE_0] = &qup0_core_master,
 	[SLAVE_QUP_CORE_0] = &qup0_core_slave,
 };
 
-static const struct qcom_icc_desc shikra_clk_virt = {
-	.type = QCOM_ICC_QNOC,
-	.nodes = shikra_clk_virt_nodes,
-	.num_nodes = ARRAY_SIZE(shikra_clk_virt_nodes),
-	.bus_clk_desc = &qup_clk,
-	.keep_alive = true,
+static struct qcom_icc_desc shikra_clk_virt = {
+	.nodes = clk_virt_nodes,
+	.num_nodes = ARRAY_SIZE(clk_virt_nodes),
 };
 
-static struct qcom_icc_node * const shikra_config_noc_nodes[] = {
+static struct qcom_icc_node *config_noc_nodes[] = {
 	[SNOC_CNOC_MAS] = &qnm_snoc_cnoc,
 	[MASTER_QDSS_DAP] = &xm_dap,
 	[SLAVE_AHB2PHY_USB] = &qhs_ahb2phy_usb,
@@ -1641,38 +1615,22 @@ static struct qcom_icc_node * const shikra_config_noc_nodes[] = {
 	[SLAVE_SERVICE_CNOC] = &srvc_cnoc,
 };
 
-static const struct regmap_config shikra_config_noc_regmap_config = {
-	.reg_bits = 32,
-	.reg_stride = 4,
-	.val_bits = 32,
-	.max_register = 0x8080,
-	.fast_io = true,
+static struct qcom_icc_desc shikra_config_noc = {
+	.nodes = config_noc_nodes,
+	.num_nodes = ARRAY_SIZE(config_noc_nodes),
 };
 
-static const struct qcom_icc_desc shikra_config_noc = {
-	.type = QCOM_ICC_QNOC,
-	.nodes = shikra_config_noc_nodes,
-	.num_nodes = ARRAY_SIZE(shikra_config_noc_nodes),
-	.bus_clk_desc = &bus_1_clk,
-	.regmap_cfg = &shikra_config_noc_regmap_config,
-	.keep_alive = true,
-};
-
-static struct qcom_icc_node * const shikra_mc_virt_nodes[] = {
+static struct qcom_icc_node *mc_virt_nodes[] = {
 	[MASTER_LLCC] = &llcc_mc,
 	[SLAVE_EBI_CH0] = &ebi,
 };
 
-static const struct qcom_icc_desc shikra_mc_virt = {
-	.type = QCOM_ICC_QNOC,
-	.nodes = shikra_mc_virt_nodes,
-	.num_nodes = ARRAY_SIZE(shikra_mc_virt_nodes),
-	.bus_clk_desc = &bimc_clk,
-	.keep_alive = true,
-	.ab_coeff = 152,
+static struct qcom_icc_desc shikra_mc_virt = {
+	.nodes = mc_virt_nodes,
+	.num_nodes = ARRAY_SIZE(mc_virt_nodes),
 };
 
-static struct qcom_icc_node * const shikra_mem_noc_core_nodes[] = {
+static struct qcom_icc_node *mem_noc_core_nodes[] = {
 	[MASTER_GRAPHICS_3D] = &qnm_gpu,
 	[MASTER_MNOC_HF_MEM_NOC] = &qnm_mnoc_hf,
 	[MASTER_ANOC_PCIE_MEM_NOC] = &qnm_pcie,
@@ -1684,72 +1642,36 @@ static struct qcom_icc_node * const shikra_mem_noc_core_nodes[] = {
 	[SLAVE_MEM_NOC_PCIE_SNOC] = &qns_pcie,
 };
 
-static const struct regmap_config shikra_mem_noc_core_regmap_config = {
-	.reg_bits = 32,
-	.reg_stride = 4,
-	.val_bits = 32,
-	.max_register = 0x43080,
-	.fast_io = true,
+static struct qcom_icc_desc shikra_mem_noc_core = {
+	.nodes = mem_noc_core_nodes,
+	.num_nodes = ARRAY_SIZE(mem_noc_core_nodes),
 };
 
-static const struct qcom_icc_desc shikra_mem_noc_core = {
-	.type = QCOM_ICC_QNOC,
-	.nodes = shikra_mem_noc_core_nodes,
-	.num_nodes = ARRAY_SIZE(shikra_mem_noc_core_nodes),
-	.bus_clk_desc = &mem_1_clk,
-	.regmap_cfg = &shikra_mem_noc_core_regmap_config,
-	.intf_clocks = memnoc_intf_clocks,
-	.num_intf_clocks = ARRAY_SIZE(memnoc_intf_clocks),
-	.qos_offset = 0x28000,
-	.keep_alive = true,
-	.ab_coeff = 142,
-};
-
-static struct qcom_icc_node * const shikra_mmnrt_virt_nodes[] = {
-	[MASTER_CAMNOC_SF] = &qnm_camera_nrt,
-	[MASTER_VIDEO_P0] = &qxm_venus0,
-	[MASTER_VIDEO_PROC] = &qxm_venus_cpu,
-	[SLAVE_MMNRT_VIRT] = &mmnrt_virt_slave,
-};
-
-static const struct regmap_config shikra_sys_noc_regmap_config = {
-	.reg_bits = 32,
-	.reg_stride = 4,
-	.val_bits = 32,
-	.max_register = 0x6a080,
-	.fast_io = true,
-};
-
-static const struct qcom_icc_desc shikra_mmnrt_virt = {
-	.type = QCOM_ICC_QNOC,
-	.nodes = shikra_mmnrt_virt_nodes,
-	.num_nodes = ARRAY_SIZE(shikra_mmnrt_virt_nodes),
-	.bus_clk_desc = &mmaxi_0_clk,
-	.regmap_cfg = &shikra_sys_noc_regmap_config,
-	.qos_offset = 0x51000,
-	.keep_alive = true,
-	.ab_coeff = 142,
-};
-
-static struct qcom_icc_node * const shikra_mmrt_virt_nodes[] = {
+static struct qcom_icc_node *mmrt_virt_nodes[] = {
 	[MASTER_CAMNOC_HF] = &qnm_camera_rt,
 	[MASTER_MDP_PORT0] = &qxm_mdp0,
 	[MASTER_MMRT_VIRT] = &mmrt_virt_master,
 	[SLAVE_MM_MEMNOC] = &qns_mm_memnoc,
 };
 
-static const struct qcom_icc_desc shikra_mmrt_virt = {
-	.type = QCOM_ICC_QNOC,
-	.nodes = shikra_mmrt_virt_nodes,
-	.num_nodes = ARRAY_SIZE(shikra_mmrt_virt_nodes),
-	.bus_clk_desc = &mmaxi_1_clk,
-	.regmap_cfg = &shikra_sys_noc_regmap_config,
-	.qos_offset = 0x51000,
-	.keep_alive = true,
-	.ab_coeff = 142,
+static struct qcom_icc_desc shikra_mmrt_virt = {
+	.nodes = mmrt_virt_nodes,
+	.num_nodes = ARRAY_SIZE(mmrt_virt_nodes),
 };
 
-static struct qcom_icc_node * const shikra_sys_noc_nodes[] = {
+static struct qcom_icc_node *mmnrt_virt_nodes[] = {
+	[MASTER_CAMNOC_SF] = &qnm_camera_nrt,
+	[MASTER_VIDEO_P0] = &qxm_venus0,
+	[MASTER_VIDEO_PROC] = &qxm_venus_cpu,
+	[SLAVE_MMNRT_VIRT] = &mmnrt_virt_slave,
+};
+
+static struct qcom_icc_desc shikra_mmnrt_virt = {
+	.nodes = mmnrt_virt_nodes,
+	.num_nodes = ARRAY_SIZE(mmnrt_virt_nodes),
+};
+
+static struct qcom_icc_node *sys_noc_nodes[] = {
 	[MASTER_SNOC_CFG] = &qhm_snoc_cfg,
 	[MASTER_TIC] = &qhm_tic,
 	[MASTER_ANOC_SNOC] = &qnm_anoc_snoc,
@@ -1757,6 +1679,7 @@ static struct qcom_icc_node * const shikra_sys_noc_nodes[] = {
 	[MASTER_MEMNOC_SNOC] = &qnm_memnoc_snoc,
 	[MASTER_PIMEM] = &qxm_pimem,
 	[MASTER_PCIE2_0] = &xm_pcie2_0,
+	[MASTER_CRYPTO_CORE0] = &crypto_c0,
 	[MASTER_QDSS_BAM] = &qhm_qdss_bam,
 	[MASTER_QPIC] = &qhm_qpic,
 	[MASTER_QUP_0] = &qhm_qup0,
@@ -1769,7 +1692,6 @@ static struct qcom_icc_node * const shikra_sys_noc_nodes[] = {
 	[MASTER_SDCC_2] = &xm_sdc2,
 	[MASTER_USB2_0] = &xm_usb2_0,
 	[MASTER_USB3] = &xm_usb3_0,
-	[MASTER_CRYPTO_CORE0] = &crypto_c0,
 	[SLAVE_APPSS] = &qhs_apss,
 	[SLAVE_MCUSS] = &qhs_mcuss,
 	[SLAVE_WCSS] = &qhs_wcss,
@@ -1786,51 +1708,256 @@ static struct qcom_icc_node * const shikra_sys_noc_nodes[] = {
 	[SLAVE_ANOC_SNOC] = &qns_anoc_snoc,
 };
 
-static const struct qcom_icc_desc shikra_sys_noc = {
-	.type = QCOM_ICC_QNOC,
-	.nodes = shikra_sys_noc_nodes,
-	.num_nodes = ARRAY_SIZE(shikra_sys_noc_nodes),
-	.bus_clk_desc = &bus_2_clk,
-	.regmap_cfg = &shikra_sys_noc_regmap_config,
-	.intf_clocks = sys_noc_intf_clocks,
-	.num_intf_clocks = ARRAY_SIZE(sys_noc_intf_clocks),
-	.qos_offset = 0x51000,
-	.keep_alive = true,
+static struct qcom_icc_desc shikra_sys_noc = {
+	.nodes = sys_noc_nodes,
+	.num_nodes = ARRAY_SIZE(sys_noc_nodes),
 };
 
-static const struct of_device_id shikra_qnoc_of_match[] = {
-	{ .compatible = "qcom,shikra-clk-virt", .data = &shikra_clk_virt },
-	{ .compatible = "qcom,shikra-config-noc", .data = &shikra_config_noc },
-	{ .compatible = "qcom,shikra-mc-virt", .data = &shikra_mc_virt },
-	{ .compatible = "qcom,shikra-mem-noc-core", .data = &shikra_mem_noc_core },
-	{ .compatible = "qcom,shikra-mmnrt-virt", .data = &shikra_mmnrt_virt },
-	{ .compatible = "qcom,shikra-mmrt-virt", .data = &shikra_mmrt_virt },
-	{ .compatible = "qcom,shikra-sys-noc", .data = &shikra_sys_noc },
-	{ },
+static const struct regmap_config icc_regmap_config = {
+	.reg_bits       = 32,
+	.reg_stride     = 4,
+	.val_bits       = 32,
 };
-MODULE_DEVICE_TABLE(of, shikra_qnoc_of_match);
 
-static struct platform_driver shikra_qnoc_driver = {
+static struct regmap *
+qcom_icc_map(struct platform_device *pdev, const struct qcom_icc_desc *desc)
+{
+	void __iomem *base;
+	struct resource *res;
+	struct device *dev = &pdev->dev;
+
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!res)
+		return NULL;
+
+	base = devm_ioremap(dev, res->start, resource_size(res));
+	if (IS_ERR(base))
+		return ERR_CAST(base);
+
+	return devm_regmap_init_mmio(dev, base, &icc_regmap_config);
+}
+
+static int qnoc_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	const struct qcom_icc_desc *desc;
+	struct icc_onecell_data *data;
+	struct icc_provider *provider;
+	struct qcom_icc_node **qnodes;
+	struct qcom_icc_provider *qp;
+	struct icc_node *node;
+	size_t num_nodes, i;
+	int ret;
+
+	desc = of_device_get_match_data(dev);
+	if (!desc)
+		return -EINVAL;
+
+	qnodes = desc->nodes;
+	num_nodes = desc->num_nodes;
+
+	qp = devm_kzalloc(dev, sizeof(*qp), GFP_KERNEL);
+	if (!qp)
+		return -ENOMEM;
+
+	data = devm_kzalloc(dev, struct_size(data, nodes, num_nodes),
+			    GFP_KERNEL);
+	if (!data)
+		return -ENOMEM;
+
+	qp->bus_clks = devm_kmemdup(dev, bus_clocks, sizeof(bus_clocks),
+				    GFP_KERNEL);
+	if (!qp->bus_clks)
+		return -ENOMEM;
+
+	qp->num_clks = ARRAY_SIZE(bus_clocks);
+	ret = devm_clk_bulk_get(dev, qp->num_clks, qp->bus_clks);
+	if (ret)
+		return ret;
+
+	ret = clk_bulk_prepare_enable(qp->num_clks, qp->bus_clks);
+	if (ret)
+		return ret;
+
+	provider = &qp->provider;
+	provider->dev = dev;
+	provider->set = qcom_icc_rpm_set;
+	provider->pre_aggregate = qcom_icc_rpm_pre_aggregate;
+	provider->aggregate = qcom_icc_rpm_aggregate;
+	provider->get_bw = qcom_icc_get_bw_stub;
+	provider->xlate = of_icc_xlate_onecell;
+	INIT_LIST_HEAD(&provider->nodes);
+	provider->data = data;
+	qp->dev = &pdev->dev;
+
+	qp->init = true;
+	qp->keepalive = of_property_read_bool(dev->of_node, "qcom,keepalive");
+
+	if (of_property_read_u32(dev->of_node, "qcom,util-factor",
+				 &qp->util_factor))
+		qp->util_factor = DEFAULT_UTIL_FACTOR;
+
+	qp->regmap = qcom_icc_map(pdev, desc);
+	if (IS_ERR(qp->regmap))
+		return PTR_ERR(qp->regmap);
+
+	icc_provider_init(provider);
+
+	qp->num_qos_clks = devm_clk_bulk_get_all(dev, &qp->qos_clks);
+	if (qp->num_qos_clks < 0)
+		return qp->num_qos_clks;
+
+	ret = clk_bulk_prepare_enable(qp->num_qos_clks, qp->qos_clks);
+	if (ret) {
+		clk_bulk_disable_unprepare(qp->num_clks, qp->bus_clks);
+		dev_err(&pdev->dev, "failed to enable QoS clocks\n");
+		return ret;
+	}
+
+	for (i = 0; i < num_nodes; i++) {
+		size_t j;
+
+		if (!qnodes[i])
+			continue;
+
+		qnodes[i]->regmap = dev_get_regmap(qp->dev, NULL);
+
+		node = icc_node_create(qnodes[i]->id);
+		if (IS_ERR(node)) {
+			ret = PTR_ERR(node);
+			goto err;
+		}
+
+		if (qnodes[i]->qosbox) {
+			qnodes[i]->noc_ops->set_qos(qnodes[i]);
+			qnodes[i]->qosbox->initialized = true;
+		}
+
+		node->name = qnodes[i]->name;
+		node->data = qnodes[i];
+		icc_node_add(node, provider);
+
+		for (j = 0; j < qnodes[i]->num_links; j++)
+			icc_link_create(node, qnodes[i]->links[j]);
+
+		data->nodes[i] = node;
+	}
+	data->num_nodes = num_nodes;
+
+	clk_bulk_disable_unprepare(qp->num_qos_clks, qp->qos_clks);
+
+	ret = icc_provider_register(provider);
+	if (ret)
+		goto err;
+
+	platform_set_drvdata(pdev, qp);
+
+	dev_info(dev, "Registered Shikra ICC\n");
+
+	mutex_lock(&probe_list_lock);
+	list_add_tail(&qp->probe_list, &qnoc_probe_list);
+	mutex_unlock(&probe_list_lock);
+
+	qcom_icc_debug_register(provider);
+
+	return 0;
+err:
+	clk_bulk_disable_unprepare(qp->num_qos_clks, qp->qos_clks);
+	clk_bulk_disable_unprepare(qp->num_clks, qp->bus_clks);
+	icc_nodes_remove(provider);
+	icc_provider_deregister(provider);
+
+	return ret;
+}
+
+static void qnoc_remove(struct platform_device *pdev)
+{
+	struct qcom_icc_provider *qp = platform_get_drvdata(pdev);
+
+	qcom_icc_debug_unregister(&qp->provider);
+	clk_bulk_disable_unprepare(qp->num_clks, qp->bus_clks);
+
+	icc_nodes_remove(&qp->provider);
+	icc_provider_deregister(&qp->provider);
+}
+
+static const struct of_device_id qnoc_of_match[] = {
+	{ .compatible = "qcom,shikra-clk_virt",
+	  .data = &shikra_clk_virt},
+	{ .compatible = "qcom,shikra-config_noc",
+	  .data = &shikra_config_noc},
+	{ .compatible = "qcom,shikra-mc_virt",
+	  .data = &shikra_mc_virt},
+	{ .compatible = "qcom,shikra-mem_noc_core",
+	  .data = &shikra_mem_noc_core},
+	{ .compatible = "qcom,shikra-mmrt_virt",
+	  .data = &shikra_mmrt_virt},
+	{ .compatible = "qcom,shikra-mmnrt_virt",
+	  .data = &shikra_mmnrt_virt},
+	{ .compatible = "qcom,shikra-sys_noc",
+	  .data = &shikra_sys_noc},
+	{ }
+};
+MODULE_DEVICE_TABLE(of, qnoc_of_match);
+
+static void qnoc_sync_state(struct device *dev)
+{
+	struct platform_device *pdev = to_platform_device(dev);
+	struct qcom_icc_provider *qp = platform_get_drvdata(pdev);
+	int ret = 0, i;
+
+	mutex_lock(&probe_list_lock);
+	probe_count++;
+
+	if (probe_count < ARRAY_SIZE(qnoc_of_match) - 1) {
+		mutex_unlock(&probe_list_lock);
+		return;
+	}
+
+	list_for_each_entry(qp, &qnoc_probe_list, probe_list) {
+		qp->init = false;
+
+		if (!qp->keepalive)
+			continue;
+
+		for (i = 0; i < RPM_NUM_CXT; i++) {
+			if (i == RPM_ACTIVE_CXT) {
+				if (qp->bus_clk_cur_rate[i] == 0)
+					ret = clk_set_rate(qp->bus_clks[i].clk,
+						RPM_CLK_MIN_LEVEL);
+				else
+					ret = clk_set_rate(qp->bus_clks[i].clk,
+						qp->bus_clk_cur_rate[i]);
+			} else {
+				ret = clk_set_rate(qp->bus_clks[i].clk,
+					qp->bus_clk_cur_rate[i]);
+			}
+
+			if (ret)
+				dev_err(&pdev->dev, "%s clk_set_rate error: %d\n",
+					qp->bus_clks[i].id, ret);
+		}
+	}
+
+	mutex_unlock(&probe_list_lock);
+	pr_info("ICC Sync State done\n");
+}
+
+static struct platform_driver qnoc_driver = {
 	.probe = qnoc_probe,
 	.remove = qnoc_remove,
 	.driver = {
 		.name = "qnoc-shikra",
-		.of_match_table = shikra_qnoc_of_match,
-		.sync_state = icc_sync_state,
+		.of_match_table = qnoc_of_match,
+		.sync_state = qnoc_sync_state,
 	},
 };
 
 static int __init qnoc_driver_init(void)
 {
-	return platform_driver_register(&shikra_qnoc_driver);
+	return platform_driver_register(&qnoc_driver);
 }
 core_initcall(qnoc_driver_init);
 
-static void __exit qnoc_driver_exit(void)
-{
-	platform_driver_unregister(&shikra_qnoc_driver);
-}
-module_exit(qnoc_driver_exit);
-
-MODULE_DESCRIPTION("Qualcomm Shikra NoC driver");
+MODULE_DESCRIPTION("Shikra NoC driver");
 MODULE_LICENSE("GPL");
