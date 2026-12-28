@@ -1797,5 +1797,6 @@ static inline int of_clk_detect_critical(struct device_node *np, int index,
 #endif /* CONFIG_OF */
 
 void clk_gate_restore_context(struct clk_hw *hw);
+void clk_sync_state(struct device *dev);
 
 #endif /* CLK_PROVIDER_H */

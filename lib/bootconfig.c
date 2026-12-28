@@ -1136,8 +1136,19 @@ static int __init xbc_parse_tree(void)
 	if (!ret) {
 		while (p < xbc_data + xbc_data_size - 1 && *p == '\0')
 			p++;
-		if (p < xbc_data + xbc_data_size - 1)
-			ret = xbc_parse_error("Unexpected data after null character", p);
+		if (p < xbc_data + xbc_data_size - 1) {
+#ifdef __KERNEL__
+			/*
+			 * Some Android/Qualcomm bootloaders (ABL) leave non-NUL
+			 * bytes after a NUL terminator in the initrd bootconfig
+			 * trailer. Keep Linux 6.12 behavior (stop at the first
+			 * NUL) instead of discarding the entire bootconfig.
+			 */
+			pr_warn("bootconfig: ignoring %td trailing bytes after null at %td\n",
+				(xbc_data + xbc_data_size - 1) - p,
+				p - xbc_data);
+#endif
+		}
 	}
 
 	return ret;

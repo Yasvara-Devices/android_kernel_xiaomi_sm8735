@@ -106,6 +106,7 @@ static bool of_coreboot_present(void)
 
 #define EXCLUDED_DEFAULT_CELLS_PLATFORMS ( \
 	IS_ENABLED(CONFIG_SPARC) || \
+	IS_ENABLED(CONFIG_ARCH_QCOM) || \
 	of_coreboot_present() \
 )
 

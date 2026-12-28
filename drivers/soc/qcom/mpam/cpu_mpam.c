@@ -538,7 +538,7 @@ static struct config_group *cpu_mpam_make_group(
 	part_id = bitmap_find_next_zero_area(part_id_free_bitmap,
 				   PARTID_AVAILABLE, 0, 1, 0);
 
-	if (part_id > PARTID_AVAILABLE)
+	if (part_id >= PARTID_AVAILABLE)
 		return ERR_PTR(-ENOMEM);
 
 	partition = kzalloc(sizeof(struct cpu_mpam_partition), GFP_KERNEL);

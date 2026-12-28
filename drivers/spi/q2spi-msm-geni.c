@@ -4278,7 +4278,7 @@ static int q2spi_sleep_config(struct q2spi_geni *q2spi, struct platform_device *
 	Q2SPI_DBG_1(q2spi, "%s Q2SPI doorbell_irq:%d\n", __func__, q2spi->doorbell_irq);
 	irq_set_status_flags(q2spi->doorbell_irq, IRQ_NOAUTOEN);
 	ret = devm_request_irq(q2spi->dev, q2spi->doorbell_irq,
-			       q2spi_geni_wakeup_isr, IRQF_TRIGGER_HIGH | IRQF_ONESHOT,
+			       q2spi_geni_wakeup_isr, IRQF_TRIGGER_HIGH,
 			       "doorbell_wakeup", q2spi);
 	if (unlikely(ret)) {
 		Q2SPI_ERROR(q2spi, "%s:Failed to get WakeIRQ ret%d\n", __func__, ret);

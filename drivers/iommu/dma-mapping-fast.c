@@ -147,12 +147,12 @@ static dma_addr_t __fast_smmu_alloc_iova(struct dma_fast_smmu_mapping *mapping,
 	bit = bitmap_find_next_zero_area(mapping->clean_bitmap,
 					  mapping->num_4k_pages,
 					  mapping->next_start, nbits, align);
-	if (unlikely(bit > mapping->num_4k_pages)) {
+	if (unlikely(bit >= mapping->num_4k_pages)) {
 		/* try wrapping */
 		bit = bitmap_find_next_zero_area(
 			mapping->clean_bitmap, mapping->num_4k_pages, 0, nbits,
 			align);
-		if (unlikely(bit > mapping->num_4k_pages)) {
+		if (unlikely(bit >= mapping->num_4k_pages)) {
 			/*
 			 * If we just re-allocated a VA whose TLB hasn't been
 			 * invalidated since it was last used and unmapped, we
@@ -179,7 +179,7 @@ static dma_addr_t __fast_smmu_alloc_iova(struct dma_fast_smmu_mapping *mapping,
 							mapping->num_4k_pages,
 								 0, nbits,
 								 align);
-				if (unlikely(bit > mapping->num_4k_pages))
+				if (unlikely(bit >= mapping->num_4k_pages))
 					return DMA_MAPPING_ERROR;
 
 			} else {

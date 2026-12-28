@@ -7,17 +7,13 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/elf.h>
-#include <linux/wait.h>
 #include <linux/cdev.h>
 #include <linux/atomic.h>
 #include <soc/qcom/qcom_ramdump.h>
 #include <linux/devcoredump.h>
 #include <linux/of.h>
 #include <linux/io.h>
-#include <linux/devcoredump.h>
 #include <linux/soc/qcom/mdt_loader.h>
-
-#define RAMDUMP_TIMEOUT 120000
 
 #define SIZEOF_ELF_STRUCT(__xhdr) \
 static inline size_t sizeof_elf_##__xhdr(unsigned char class) \
@@ -62,11 +58,6 @@ struct ramdump_device {
 	struct device *dev;
 };
 
-struct qcom_ramdump_desc {
-	void *data;
-	struct completion dump_done;
-};
-
 static int enable_dump_collection;
 module_param(enable_dump_collection, int, 0644);
 
@@ -76,34 +67,19 @@ bool dump_enabled(void)
 }
 EXPORT_SYMBOL(dump_enabled);
 
-static ssize_t qcom_devcd_readv(char *buffer, loff_t offset, size_t count,
-			   void *data, size_t datalen)
-{
-	struct qcom_ramdump_desc *desc = data;
-
-	return memory_read_from_buffer(buffer, count, &offset, desc->data, datalen);
-}
-
-static void qcom_devcd_freev(void *data)
-{
-	struct qcom_ramdump_desc *desc = data;
-
-	vfree(desc->data);
-	complete_all(&desc->dump_done);
-}
-
 static int qcom_devcd_dump(struct device *dev, void *data, size_t datalen, gfp_t gfp)
 {
-	struct qcom_ramdump_desc desc;
+	/*
+	 * Callers already copy every segment into a vmalloc buffer. Hand that
+	 * buffer to devcoredump and return. Waiting here holds the remoteproc
+	 * SSR SRCU notifier until userspace drains the node, and the 20s SSR
+	 * timer panics the kernel when the reader is missing or slow.
+	 * devcoredump vfrees the buffer when the read finishes or its own
+	 * timeout expires, including the synchronous reject path.
+	 */
+	dev_coredumpv(dev, data, datalen, gfp);
 
-	desc.data = data;
-	init_completion(&desc.dump_done);
-
-	dev_coredumpm(dev, NULL, &desc, datalen, gfp, qcom_devcd_readv, qcom_devcd_freev);
-
-	wait_for_completion(&desc.dump_done);
-
-	return !completion_done(&desc.dump_done);
+	return 0;
 }
 
 /**

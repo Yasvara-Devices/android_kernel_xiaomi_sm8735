@@ -2895,8 +2895,14 @@ static int mmap_validate(unsigned long orig_start, unsigned long orig_end,
 	if (WARN_ON_ONCE(!was_maywrite && is_maywrite))
 		return -EINVAL;
 
-	/* mm-managed mappings may not clear VMA_MAYWRITE_BIT. */
+	/*
+	 * mm-managed mappings normally may not clear VMA_MAYWRITE_BIT inside
+	 * ->mmap(), except Android ashmem (CONFIG_ASHMEM / ashmem_rust) which
+	 * enforces ASHMEM_SET_PROT_MASK(PROT_READ) by clearing VMA_MAYWRITE_BIT
+	 * on a read-only shmem VMA (equivalent to memfd F_SEAL_WRITE).
+	 */
 	if (vma_flags_is_mm_managed(curr_flags) &&
+	    !(IS_ENABLED(CONFIG_ASHMEM) && !vma_flags_test(curr_flags, VMA_WRITE_BIT)) &&
 	    WARN_ON_ONCE(was_maywrite && !is_maywrite))
 		return -EINVAL;
 

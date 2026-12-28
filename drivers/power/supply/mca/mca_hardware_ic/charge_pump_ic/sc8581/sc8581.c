@@ -2401,7 +2401,7 @@ static int sc8581_register_irq(struct sc8581_device *bq)
 	}
 
 	ret = request_irq(bq->irq, sc8581_int_isr,
-			  IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
+			  IRQF_TRIGGER_FALLING,
 			  dev_name(bq->dev), bq);
 	if (ret < 0) {
 		mca_log_info("%s failed to master request irq\n", bq->log_tag);
