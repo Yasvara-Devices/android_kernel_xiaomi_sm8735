@@ -276,7 +276,7 @@ static void md_dump_slabinfo(struct seq_buf *m)
 	mutex_unlock(md_debug_slab_mutex);
 }
 #else
-static inline void md_dump_slabinfo(void) {}
+static inline void md_dump_slabinfo(struct seq_buf *m) {}
 #endif /* CONFIG_SLUB_DEBUG */
 
 bool md_register_memory_dump(int size, char *name)
@@ -1478,9 +1478,11 @@ void md_dump_memory(void)
 		md_dump_pageowner(md_pageowner_dump_addr,
 				  md_pageowner_dump_size - page_owner_handles_size);
 
+#ifdef CONFIG_SLUB_DEBUG
 	if (md_slabowner_dump_addr)
 		md_dump_slabowner(md_slabowner_dump_addr,
 				  md_slabowner_dump_size - slab_owner_handles_size);
+#endif
 
 	if (md_dma_buf_info_addr)
 		md_dma_buf_info(md_dma_buf_info_addr, md_dma_buf_info_size);
@@ -1496,8 +1498,12 @@ int md_minidump_memory_init(void)
 	int error = 0;
 	struct dentry *minidump_dir = NULL;
 
+#ifdef CONFIG_PAGE_OWNER
 	MD_DEBUG_LOOKUP(page_owner_inited, struct static_key);
+#endif
+#ifdef CONFIG_SLUB_DEBUG
 	MD_DEBUG_LOOKUP(slub_debug_enabled, struct static_key);
+#endif
 
 	/* error set by MD_DEBUG_LOOKUP */
 	if (error)
