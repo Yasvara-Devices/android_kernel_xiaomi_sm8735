@@ -44,10 +44,16 @@ src-headers := $(addprefix $(dst)/, $(src-headers))
 gen-headers := $(addprefix $(dst)/, $(gen-headers))
 all-headers := $(src-headers) $(gen-headers)
 
-# Work out what needs to be removed
+# Work out what needs to be removed.
+# External module UAPI directories (../sm8735-modules/...) share usr/include/*
+# with the main kernel and with each other; never prune existing headers for them.
 old-subdirs := $(wildcard $(all-subdirs))
 old-headers := $(if $(old-subdirs),$(shell find $(old-subdirs) -name '*.h'))
+ifneq ($(findstring ../,$(obj)),)
+unwanted    :=
+else
 unwanted    := $(filter-out $(all-headers), $(old-headers))
+endif
 
 # Create directories
 existing-dirs := $(sort $(dir $(old-headers)))
