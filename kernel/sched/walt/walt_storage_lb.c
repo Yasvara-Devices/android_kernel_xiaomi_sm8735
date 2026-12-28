@@ -63,7 +63,7 @@ static bool move_task(int src_cpu, int dst_cpu, cpumask_t *dst_cpu_mask_to_avoid
 	struct rq *dst_rq = cpu_rq(dst_cpu);
 	struct rq *src_rq = cpu_rq(src_cpu);
 	struct walt_rq *src_wrq = &per_cpu(walt_rq, src_cpu);
-	struct task_struct *p, *target_task;
+	struct task_struct *p, *target_task = NULL;
 	int ret, task_visited = 0;
 	bool moved = false;
 	unsigned long flags;
@@ -95,7 +95,8 @@ static bool move_task(int src_cpu, int dst_cpu, cpumask_t *dst_cpu_mask_to_avoid
 		util = task_util(p);
 
 		if (util > max_task_util) {
-			if (task_is_blocked(p) || task_current_donor(rq, p) ^ task_current(rq, p))
+			if (task_is_blocked(p) || (sched_proxy_exec() && p->is_blocked) ||
+			    task_current_donor(rq, p) ^ task_current(rq, p))
 				continue;
 			max_task_util = util;
 			target_task = p;

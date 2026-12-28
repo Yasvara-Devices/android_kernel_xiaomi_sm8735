@@ -148,6 +148,14 @@ static void migrate_tasks(struct rq *dead_rq, struct rq_flags *rf)
 		 */
 		rq_unlock(rq, rf);
 		raw_spin_lock(&next->pi_lock);
+
+		/*
+		 * In Linux 7.4, select_fallback_rq() acquires __task_rq_lock(next)
+		 * internally, so call it while rq->__lock is released (matching
+		 * upstream __balance_push_cpu_stop / sched_push_current_non_preferred_cpu).
+		 */
+		dest_cpu = select_fallback_rq(dead_rq->cpu, next);
+
 		raw_spin_rq_lock(rq);
 		rq_repin_lock(rq, rf);
 
@@ -160,9 +168,6 @@ static void migrate_tasks(struct rq *dead_rq, struct rq_flags *rf)
 			raw_spin_unlock(&next->pi_lock);
 			continue;
 		}
-
-		/* Find suitable destination for @next */
-		dest_cpu = select_fallback_rq(dead_rq->cpu, next);
 
 		if (cpu_of(rq) != dest_cpu && !is_migration_disabled(next)) {
 			/* only perform a required migration */

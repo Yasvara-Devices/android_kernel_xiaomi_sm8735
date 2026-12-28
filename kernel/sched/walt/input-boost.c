@@ -268,7 +268,7 @@ int input_boost_init(void)
 	struct cpufreq_policy *policy;
 	struct freq_qos_request *req;
 
-	input_boost_wq = alloc_workqueue("inputboost_wq", WQ_HIGHPRI, 0);
+	input_boost_wq = alloc_workqueue("inputboost_wq", WQ_HIGHPRI | WQ_PERCPU, 0);
 	if (!input_boost_wq)
 		return -EFAULT;
 

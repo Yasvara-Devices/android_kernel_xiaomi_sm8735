@@ -250,7 +250,8 @@ static inline bool _walt_can_migrate_task(struct task_struct *p, int dst_cpu,
 	if (p->se.sched_delayed)
 		return false;
 
-	if (task_is_blocked(p) || (task_current_donor(rq, p) ^ task_current(rq, p)))
+	if (task_is_blocked(p) || (sched_proxy_exec() && p->is_blocked) ||
+	    (task_current_donor(rq, p) ^ task_current(rq, p)))
 		return false;
 
 	/* Don't detach task if it is under active migration */
@@ -1189,7 +1190,7 @@ static void walt_sched_newidle_balance(void *unused, struct rq *this_rq,
 
 	get_entry_instr(SCHED_NEWIDLE_BALANCE);
 	if (this_rq->ttwu_pending)
-		done = 0;
+		*done = 0;
 	else
 		walt_newidle_balance(this_rq, rf, pulled_task, done, false);
 	update_instruction_data(SCHED_NEWIDLE_BALANCE);
