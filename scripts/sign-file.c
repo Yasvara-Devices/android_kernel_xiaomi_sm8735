@@ -24,10 +24,18 @@
 #include <arpa/inet.h>
 #include <openssl/opensslv.h>
 #include <openssl/bio.h>
-#include <openssl/cms.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/err.h>
+#if defined(LIBRESSL_VERSION_NUMBER) || \
+	OPENSSL_VERSION_NUMBER < 0x10000000L || \
+	defined(OPENSSL_NO_CMS) || \
+	defined(OPENSSL_IS_BORINGSSL)
+#define USE_PKCS7
+#include <openssl/pkcs7.h>
+#else
+#include <openssl/cms.h>
+#endif
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
 # define USE_PKCS11_PROVIDER
 # include <openssl/provider.h>
@@ -196,8 +204,12 @@ int main(int argc, char **argv)
 	unsigned long module_size, sig_size;
 	const EVP_MD *digest_algo;
 	EVP_PKEY *private_key;
+#ifndef USE_PKCS7
 	CMS_ContentInfo *cms = NULL;
 	unsigned int use_keyid = 0;
+#else
+	PKCS7 *pkcs7 = NULL;
+#endif
 	X509 *x509;
 	BIO *bd, *bm;
 	int opt, n;
@@ -213,7 +225,9 @@ int main(int argc, char **argv)
 		case 's': raw_sig = true; break;
 		case 'p': save_sig = true; break;
 		case 'd': sign_only = true; save_sig = true; break;
+#ifndef USE_PKCS7
 		case 'k': use_keyid = CMS_USE_KEYID; break;
+#endif
 		case -1: break;
 		default: format();
 		}
@@ -259,6 +273,7 @@ int main(int argc, char **argv)
 		digest_algo = EVP_get_digestbyname(hash_algo);
 		ERR(!digest_algo, "EVP_get_digestbyname");
 
+#ifndef USE_PKCS7
 		unsigned int flags =
 			CMS_NOCERTS |
 			CMS_NOATTR |
@@ -291,6 +306,12 @@ int main(int argc, char **argv)
 		    "CMS_add1_signer");
 		ERR(CMS_final(cms, bm, NULL, flags) != 1,
 		    "CMS_final");
+#else
+		pkcs7 = PKCS7_sign(x509, private_key, NULL, bm,
+				   PKCS7_NOCERTS | PKCS7_BINARY |
+				   PKCS7_DETACHED | PKCS7_NOATTR);
+		ERR(!pkcs7, "PKCS7_sign");
+#endif
 
 		if (save_sig) {
 			char *sig_file_name;
@@ -300,8 +321,13 @@ int main(int argc, char **argv)
 			    "asprintf");
 			b = BIO_new_file(sig_file_name, "wb");
 			ERR(!b, "%s", sig_file_name);
+#ifndef USE_PKCS7
 			ERR(i2d_CMS_bio_stream(b, cms, NULL, 0) != 1,
 			    "%s", sig_file_name);
+#else
+			ERR(i2d_PKCS7_bio(b, pkcs7) != 1,
+			    "%s", sig_file_name);
+#endif
 			BIO_free(b);
 		}
 
@@ -328,7 +354,11 @@ int main(int argc, char **argv)
 	module_size = BIO_number_written(bd);
 
 	if (!raw_sig) {
+#ifndef USE_PKCS7
 		ERR(i2d_CMS_bio_stream(bd, cms, NULL, 0) != 1, "%s", dest_name);
+#else
+		ERR(i2d_PKCS7_bio(bd, pkcs7) != 1, "%s", dest_name);
+#endif
 	} else {
 		BIO *b;
 
