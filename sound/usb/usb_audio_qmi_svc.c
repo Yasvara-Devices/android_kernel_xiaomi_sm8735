@@ -1840,10 +1840,12 @@ static int uaudio_qmi_plat_probe(struct platform_device *pdev)
 		return -ENODEV;
 	}
 
-	uaudio_qdev->domain = iommu_domain_alloc(pdev->dev.bus);
-	if (!uaudio_qdev->domain) {
-		dev_err(&pdev->dev, "failed to allocate iommu domain\n");
-		return -ENODEV;
+	uaudio_qdev->domain = iommu_paging_domain_alloc(&pdev->dev);
+	if (IS_ERR_OR_NULL(uaudio_qdev->domain)) {
+		ret = IS_ERR(uaudio_qdev->domain) ? PTR_ERR(uaudio_qdev->domain) : -ENODEV;
+		uaudio_qdev->domain = NULL;
+		dev_err(&pdev->dev, "failed to allocate iommu domain: %d\n", ret);
+		return ret;
 	}
 
 	/* attach to external processor iommu */

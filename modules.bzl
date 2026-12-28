@@ -40,11 +40,9 @@ _COMMON_GKI_MODULES_LIST = [
     "drivers/net/usb/rtl8150.ko",
     "drivers/net/usb/usbnet.ko",
     "drivers/net/wwan/wwan.ko",
-    "drivers/power/sequencing/pwrseq-core.ko",
     "drivers/pps/pps_core.ko",
     "drivers/ptp/ptp.ko",
     "drivers/usb/class/cdc-acm.ko",
-    "drivers/usb/host/xhci-pci-renesas.ko",
     "drivers/usb/mon/usbmon.ko",
     "drivers/usb/serial/ftdi_sio.ko",
     "drivers/usb/serial/usbserial.ko",
@@ -52,7 +50,6 @@ _COMMON_GKI_MODULES_LIST = [
     "drivers/virtio/virtio_pci.ko",
     "drivers/virtio/virtio_pci_legacy_dev.ko",
     "drivers/virtio/virtio_pci_modern_dev.ko",
-    "drivers/watchdog/pretimeout_dump.ko",
     "fs/netfs/netfs.ko",
     "kernel/kheaders.ko",
     "lib/crypto/libarc4.ko",
@@ -93,40 +90,20 @@ COMMON_GKI_MODULES_LIST = _COMMON_GKI_MODULES_LIST
 
 _ARM_GKI_MODULES_LIST = [
     # keep sorted
-    "drivers/ptp/ptp_kvm.ko",
-    "fs/pstore/pstore_blk.ko",
-    "fs/pstore/pstore_zone.ko",
-    "sound/pci/hda/snd-hda-codec-hdmi.ko",
-    "sound/soc/generic/snd-soc-audio-graph-card.ko",
-    "sound/soc/generic/snd-soc-simple-card-utils.ko",
 ]
 
 _ARM64_GKI_MODULES_LIST = [
     # keep sorted
-    "arch/arm64/crypto/aes-neon-blk.ko",
-    "arch/arm64/geniezone/gzvm.ko",
-    "drivers/android/binder/rust_binder.ko",
     "drivers/char/hw_random/cctrng.ko",
     "drivers/misc/open-dice.ko",
-    "drivers/ptp/ptp_kvm.ko",
-    "drivers/virt/halla/exynos-hvm.ko",
-    "fs/efivarfs/efivarfs.ko",
-    "fs/pstore/pstore_blk.ko",
-    "fs/pstore/pstore_zone.ko",
-    "sound/pci/hda/snd-hda-codec-hdmi.ko",
-    "sound/soc/generic/snd-soc-audio-graph-card.ko",
-    "sound/soc/generic/snd-soc-simple-card-utils.ko",
 ]
 
 _X86_GKI_MODULES_LIST = [
     # keep sorted
-    "drivers/ptp/ptp_kvm.ko",
 ]
 
 _X86_64_GKI_MODULES_LIST = [
     # keep sorted
-    "drivers/android/binder/rust_binder.ko",
-    "drivers/ptp/ptp_kvm.ko",
 ]
 
 # buildifier: disable=unnamed-macro
