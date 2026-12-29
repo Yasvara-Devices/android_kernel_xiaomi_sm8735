@@ -116,6 +116,7 @@ static const struct file_operations proc_fdinfo_file_operations = {
 	.read		= seq_read,
 	.llseek		= seq_lseek,
 	.release	= single_release,
+	.setlease	= generic_setlease,
 };
 
 static bool tid_fd_mode(struct task_struct *task, unsigned fd, fmode_t *mode)

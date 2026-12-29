@@ -893,6 +893,7 @@ static void walt_newidle_balance(struct rq *this_rq,
 	int busy_cpu = -1;
 	bool enough_idle = (this_rq->avg_idle > NEWIDLE_BALANCE_THRESHOLD);
 	bool help_min_cap = false;
+	bool rt_pulled = false;
 	int first_idle;
 	int has_misfit = 0;
 	int i;
@@ -935,12 +936,15 @@ static void walt_newidle_balance(struct rq *this_rq,
 
 	rq_unpin_lock(this_rq, rf);
 
+	rq_modified_begin(this_rq, &fair_sched_class);
+
 	/*
 	 * Since we drop rq lock while doing RT balance,
 	 * check if any tasks are queued on this and bail out
 	 * early.
 	 */
-	if (walt_balance_rt(this_rq) || this_rq->nr_running)
+	rt_pulled = walt_balance_rt(this_rq);
+	if (rt_pulled || this_rq->nr_running)
 		goto rt_pulled;
 
 	if (!force_overload && !READ_ONCE(this_rq->rd->overloaded))
@@ -1017,8 +1021,14 @@ rt_pulled:
 	if (this_rq->cfs.h_nr_queued && !*pulled_task)
 		*pulled_task = 1;
 
-	/* Is there a task of a high priority class? */
-	if (this_rq->nr_running != this_rq->cfs.h_nr_queued)
+	/*
+	 * Restart the pick loop only if we pulled an RT task or a higher
+	 * priority class was enqueued while this_rq->__lock was dropped.
+	 * Pre-existing RT/DL tasks (when called via fair_server_pick_task)
+	 * must not return -1/RETRY_TASK or __pick_task_dl() will livelock
+	 * without ever calling dl_server_stop().
+	 */
+	if (rt_pulled || rq_modified_above(this_rq, &fair_sched_class))
 		*pulled_task = -1;
 
 	/* reset the idle time stamp if we pulled any task */

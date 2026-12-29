@@ -11,6 +11,7 @@
 #include <linux/nsproxy.h>
 #include <linux/security.h>
 #include <linux/fs_struct.h>
+#include <linux/filelock.h>
 #include <linux/sched/task.h>
 #include <linux/yasvara_hide.h>
 
@@ -407,6 +408,7 @@ const struct file_operations proc_mounts_operations = {
 	.llseek		= seq_lseek,
 	.release	= mounts_release,
 	.poll		= mounts_poll,
+	.setlease	= generic_setlease,
 };
 
 const struct file_operations proc_mountinfo_operations = {
@@ -416,6 +418,7 @@ const struct file_operations proc_mountinfo_operations = {
 	.llseek		= seq_lseek,
 	.release	= mounts_release,
 	.poll		= mounts_poll,
+	.setlease	= generic_setlease,
 };
 
 const struct file_operations proc_mountstats_operations = {
@@ -424,4 +427,5 @@ const struct file_operations proc_mountstats_operations = {
 	.splice_read	= copy_splice_read,
 	.llseek		= seq_lseek,
 	.release	= mounts_release,
+	.setlease	= generic_setlease,
 };

@@ -4939,6 +4939,7 @@ void kmsg_dump_desc(enum kmsg_dump_reason reason, const char *desc)
 	}
 	rcu_read_unlock();
 }
+EXPORT_SYMBOL_GPL(kmsg_dump_desc);
 
 /**
  * kmsg_dump_get_line - retrieve one kmsg log line

@@ -17,6 +17,7 @@
 #include <linux/poll.h>
 #include <linux/printk.h>
 #include <linux/file.h>
+#include <linux/filelock.h>
 #include <linux/limits.h>
 #include <linux/init.h>
 #include <linux/module.h>
@@ -561,6 +562,7 @@ static const struct file_operations proc_reg_file_ops = {
 	.get_unmapped_area = proc_reg_get_unmapped_area,
 	.open		= proc_reg_open,
 	.release	= proc_reg_release,
+	.setlease	= generic_setlease,
 };
 
 static const struct file_operations proc_iter_file_ops = {
@@ -574,6 +576,7 @@ static const struct file_operations proc_iter_file_ops = {
 	.get_unmapped_area = proc_reg_get_unmapped_area,
 	.open		= proc_reg_open,
 	.release	= proc_reg_release,
+	.setlease	= generic_setlease,
 };
 
 #ifdef CONFIG_COMPAT
@@ -588,6 +591,7 @@ static const struct file_operations proc_reg_file_ops_compat = {
 	.get_unmapped_area = proc_reg_get_unmapped_area,
 	.open		= proc_reg_open,
 	.release	= proc_reg_release,
+	.setlease	= generic_setlease,
 };
 
 static const struct file_operations proc_iter_file_ops_compat = {
@@ -602,6 +606,7 @@ static const struct file_operations proc_iter_file_ops_compat = {
 	.get_unmapped_area = proc_reg_get_unmapped_area,
 	.open		= proc_reg_open,
 	.release	= proc_reg_release,
+	.setlease	= generic_setlease,
 };
 #endif
 

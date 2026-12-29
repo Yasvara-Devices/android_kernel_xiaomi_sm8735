@@ -58,6 +58,7 @@
 #include <linux/init.h>
 #include <linux/capability.h>
 #include <linux/file.h>
+#include <linux/filelock.h>
 #include <linux/generic-radix-tree.h>
 #include <linux/string.h>
 #include <linux/seq_file.h>
@@ -404,6 +405,7 @@ static ssize_t proc_pid_cmdline_read(struct file *file, char __user *buf,
 static const struct file_operations proc_pid_cmdline_ops = {
 	.read	= proc_pid_cmdline_read,
 	.llseek	= generic_file_llseek,
+	.setlease = generic_setlease,
 };
 
 #ifdef CONFIG_KALLSYMS
@@ -807,6 +809,7 @@ static const struct file_operations proc_single_file_operations = {
 	.read		= seq_read,
 	.llseek		= seq_lseek,
 	.release	= single_release,
+	.setlease	= generic_setlease,
 };
 
 /*
@@ -977,6 +980,7 @@ static const struct file_operations proc_mem_operations = {
 	.write		= mem_write,
 	.open		= mem_open,
 	.release	= mem_release,
+	.setlease	= generic_setlease,
 	.fop_flags	= FOP_UNSIGNED_OFFSET,
 };
 
@@ -1053,6 +1057,7 @@ static const struct file_operations proc_environ_operations = {
 	.read		= environ_read,
 	.llseek		= generic_file_llseek,
 	.release	= mem_release,
+	.setlease	= generic_setlease,
 };
 
 static int auxv_open(struct inode *inode, struct file *file)
@@ -1080,6 +1085,7 @@ static const struct file_operations proc_auxv_operations = {
 	.read		= auxv_read,
 	.llseek		= generic_file_llseek,
 	.release	= mem_release,
+	.setlease	= generic_setlease,
 };
 
 static ssize_t oom_adj_read(struct file *file, char __user *buf, size_t count,

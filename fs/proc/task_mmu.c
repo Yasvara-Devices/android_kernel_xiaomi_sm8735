@@ -6,6 +6,7 @@
 #include <linux/mount.h>
 #include <linux/ksm.h>
 #include <linux/seq_file.h>
+#include <linux/filelock.h>
 #include <linux/highmem.h>
 #include <linux/ptrace.h>
 #include <linux/slab.h>
@@ -911,6 +912,7 @@ const struct file_operations proc_pid_maps_operations = {
 	.release	= proc_map_release,
 	.unlocked_ioctl = procfs_procmap_ioctl,
 	.compat_ioctl	= compat_ptr_ioctl,
+	.setlease	= generic_setlease,
 };
 
 /*
@@ -1776,6 +1778,7 @@ const struct file_operations proc_pid_smaps_operations = {
 	.read		= seq_read,
 	.llseek		= seq_lseek,
 	.release	= proc_map_release,
+	.setlease	= generic_setlease,
 };
 
 const struct file_operations proc_pid_smaps_rollup_operations = {
@@ -1783,6 +1786,7 @@ const struct file_operations proc_pid_smaps_rollup_operations = {
 	.read		= seq_read,
 	.llseek		= seq_lseek,
 	.release	= smaps_rollup_release,
+	.setlease	= generic_setlease,
 };
 
 enum clear_refs_types {
@@ -3436,6 +3440,7 @@ const struct file_operations proc_pagemap_operations = {
 	.release	= pagemap_release,
 	.unlocked_ioctl = do_pagemap_cmd,
 	.compat_ioctl	= do_pagemap_cmd,
+	.setlease	= generic_setlease,
 };
 #endif /* CONFIG_PROC_PAGE_MONITOR */
 
@@ -3733,6 +3738,7 @@ const struct file_operations proc_pid_numa_maps_operations = {
 	.read		= seq_read,
 	.llseek		= seq_lseek,
 	.release	= proc_map_release,
+	.setlease	= generic_setlease,
 };
 
 #endif /* CONFIG_NUMA */
