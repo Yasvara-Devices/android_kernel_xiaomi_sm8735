@@ -179,8 +179,15 @@ static int qcom_dmof_kthread_fn(void *data)
 			continue;
 		}
 
-repeat:
-		wait_event_killable(fds->waitq[cpu], per_cpu(need_ack, cpu));
+		wait_event_idle(fds->waitq[cpu],
+				per_cpu(need_ack, cpu) || kthread_should_stop() ||
+				kthread_should_park());
+		if (kthread_should_stop())
+			break;
+		if (kthread_should_park()) {
+			kthread_parkme();
+			continue;
+		}
 		if (fds->ret < 0)
 			break;
 
@@ -201,7 +208,7 @@ repeat:
 			per_cpu(need_ack, cpu) = false;
 			wake_up(&fds->waitq[cpu]);
 			__pm_relax(fds->ws[cpu]);
-			goto repeat;
+			break;
 		case COMMAND_SHOW:
 			__pm_stay_awake(fds->ws[cpu]);
 			fds->ret = fds->ops->get_param(fds->ph, &buf, DMOF_ALGO_STR,
