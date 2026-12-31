@@ -644,7 +644,15 @@ enum {
 	YASVARA_DIR_PRODUCT_SECURITY = 14,
 	YASVARA_DIR_USER_CACERTS = 15,
 	YASVARA_DIR_ODM_VINTF_MANIFEST = 16,
+	YASVARA_DIR_SYSTEM_INIT = 17,
 };
+
+static inline bool yasvara_is_system_debug_init_name_n(const char *name, size_t len)
+{
+	return (len == 19 && memcmp(name, "atrace_userdebug.rc", 19) == 0) ||
+	       (len == 17 && memcmp(name, "bootstat-debug.rc", 17) == 0) ||
+	       (len == 13 && memcmp(name, "init-debug.rc", 13) == 0);
+}
 
 static inline bool yasvara_is_strongbox_vintf_name_n(const char *name, size_t len)
 {
@@ -880,6 +888,12 @@ static inline u8 yasvara_match_hidden_path(const char *path)
 				    YASVARA_LE64('i', 's', 's', 'i', 'o', 'n', 's', '/') &&
 			    memcmp(rest + 16, "org.lineageos.", 14) == 0)
 				return YASVARA_HIDE_PATH_POLICY;
+			if (rem > 9 &&
+			    yasvara_get_unaligned_le64(rest) ==
+				    YASVARA_LE64('e', 't', 'c', '/', 'i', 'n', 'i', 't') &&
+			    rest[8] == '/' &&
+			    yasvara_is_system_debug_init_name_n(rest + 9, rem - 9))
+				return YASVARA_HIDE_PATH_POLICY;
 			return YASVARA_HIDE_PATH_NONE;
 		case 'p':
 			if (rem < 21 ||
@@ -1055,6 +1069,8 @@ static inline u8 yasvara_classify_hide_dir_path(const char *path)
 	if (YASVARA_DIR_EQ(path, len, "/system_ext/lib64") ||
 	    YASVARA_DIR_EQ(path, len, "/system/system_ext/lib64"))
 		return YASVARA_DIR_SYSTEM_EXT_LIB64;
+	if (YASVARA_DIR_EQ(path, len, "/system/etc/init"))
+		return YASVARA_DIR_SYSTEM_INIT;
 	if (YASVARA_DIR_EQ(path, len, "/system_ext/etc/init") ||
 	    YASVARA_DIR_EQ(path, len, "/system/system_ext/etc/init"))
 		return YASVARA_DIR_SYSTEM_EXT_INIT;
@@ -1121,6 +1137,8 @@ static inline bool yasvara_should_hide_dirent_n(u8 kind, const char *name, int n
 		       (namlen == 16 && memcmp(name, "yasvara_su_bench", 16) == 0);
 	case YASVARA_DIR_SYSTEM_EXT_LIB64:
 		return namlen >= 11 && memcmp(name, "libyasvara_", 11) == 0;
+	case YASVARA_DIR_SYSTEM_INIT:
+		return yasvara_is_system_debug_init_name_n(name, (size_t)namlen);
 	case YASVARA_DIR_SYSTEM_EXT_INIT:
 		return namlen >= 13 && memcmp(name, "init.yasvara-", 13) == 0;
 	case YASVARA_DIR_DEV_PROPERTIES:
@@ -1221,14 +1239,15 @@ static inline bool yasvara_should_hide_unix_proc_path_n(const char *sun_path, in
 #define YASVARA_LEAF_LEN_MASK		((1ULL << 3) | (1ULL << 4) | (~0ULL << 6))
 #define YASVARA_LEAF_FIRST_MASK \
 	((1ULL << ('L' - 'L')) | (1ULL << ('a' - 'L')) | \
-	 (1ULL << ('i' - 'L')) | (1ULL << ('l' - 'L')) | \
-	 (1ULL << ('o' - 'L')) | (1ULL << ('p' - 'L')) | \
-	 (1ULL << ('x' - 'L')) | (1ULL << ('y' - 'L')))
+	 (1ULL << ('b' - 'L')) | (1ULL << ('i' - 'L')) | \
+	 (1ULL << ('l' - 'L')) | (1ULL << ('o' - 'L')) | \
+	 (1ULL << ('p' - 'L')) | (1ULL << ('x' - 'L')) | \
+	 (1ULL << ('y' - 'L')))
 #define YASVARA_LEAF_SECOND_MASK \
 	((1ULL << ('a' - 'a')) | (1ULL << ('b' - 'a')) | \
 	 (1ULL << ('d' - 'a')) | (1ULL << ('i' - 'a')) | \
 	 (1ULL << ('n' - 'a')) | (1ULL << ('o' - 'a')) | \
-	 (1ULL << ('r' - 'a')))
+	 (1ULL << ('r' - 'a')) | (1ULL << ('t' - 'a')))
 
 #define YASVARA_DIR_LEN_MASK \
 	((1ULL << 3) | (1ULL << 4) | (1ULL << 5) | (1ULL << 6) | \
@@ -1302,6 +1321,8 @@ static inline bool yasvara_leaf_name_maybe_hidden_n(const char *name, size_t len
 		if (len == 7 && p4 == YASVARA_LE32('a', 'd', 'd', 'o') &&
 		    name[4] == 'n' && name[5] == '.' && name[6] == 'd')
 			return true;
+		if (len == 19 && memcmp(name, "atrace_userdebug.rc", 19) == 0)
+			return true;
 		if (len != 8)
 			return false;
 		{
@@ -1311,7 +1332,11 @@ static inline bool yasvara_leaf_name_maybe_hidden_n(const char *name, size_t len
 			       p8 == YASVARA_LE64('a', 'd', 'b', '_', 'k', 'e', 'y', 's');
 		}
 	}
+	case 'b':
+		return len == 17 && memcmp(name, "bootstat-debug.rc", 17) == 0;
 	case 'i':
+		if (len == 13 && memcmp(name, "init-debug.rc", 13) == 0)
+			return true;
 		return len >= 13 &&
 		       yasvara_get_unaligned_le64(name) ==
 			       YASVARA_LE64('i', 'n', 'i', 't', '.', 'y', 'a', 's') &&

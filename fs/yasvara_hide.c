@@ -327,6 +327,35 @@ static inline void yasvara_mark_dentry_path_safe(const struct path *path,
 	}
 }
 
+#define YASVARA_GID_EXT_DATA_RW	1078U
+#define YASVARA_GID_EXT_OBB_RW	1079U
+
+static bool yasvara_should_hide_ext_appdata(const struct dentry *dentry)
+{
+	struct inode *inode;
+	u32 gid, target_app_id, caller_app_id;
+
+	if (!static_branch_unlikely(&yasvara_hide_cacerts_key))
+		return false;
+	inode = d_inode(dentry);
+	if (!inode)
+		return false;
+	gid = from_kgid(&init_user_ns, inode->i_gid);
+	if (likely(gid != YASVARA_GID_EXT_DATA_RW &&
+		   gid != YASVARA_GID_EXT_OBB_RW))
+		return false;
+	target_app_id = from_kuid(&init_user_ns, inode->i_uid) % 100000U;
+	if (target_app_id < YASVARA_APP_UID_BASE ||
+	    target_app_id >= YASVARA_APP_UID_BASE + YASVARA_APP_UID_SPAN)
+		return false;
+	caller_app_id = from_kuid(&init_user_ns, current_uid()) % 100000U;
+	if (caller_app_id == target_app_id ||
+	    caller_app_id < YASVARA_APP_UID_BASE ||
+	    caller_app_id >= YASVARA_APP_UID_BASE + YASVARA_APP_UID_SPAN)
+		return false;
+	return test_bit(caller_app_id - YASVARA_APP_UID_BASE, yasvara_cacerts_uids);
+}
+
 bool yasvara_should_hide_path_slow(const struct path *path, int open_flag, bool is_open)
 {
 	struct dentry *dentry = READ_ONCE(path->dentry);
@@ -334,6 +363,8 @@ bool yasvara_should_hide_path_slow(const struct path *path, int open_flag, bool 
 	char *resolved;
 	u8 kind;
 
+	if (unlikely(dentry && yasvara_should_hide_ext_appdata(dentry)))
+		return true;
 	if (likely(!yasvara_dentry_maybe_hidden(dentry))) {
 		yasvara_mark_dentry_path_safe(path, dentry);
 		return false;
