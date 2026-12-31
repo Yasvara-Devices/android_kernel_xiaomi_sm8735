@@ -3324,6 +3324,7 @@ static void msm_geni_serial_start_tx(struct uart_port *uport)
 	unsigned int geni_ios;
 	unsigned long long start_time;
 	static unsigned int ios_log_limit;
+	int ret;
 
 	start_time = geni_capture_start_time(&msm_port->se, msm_port->ipc_log_kpi,
 					     __func__, msm_port->uart_kpi);
@@ -3384,9 +3385,11 @@ static void msm_geni_serial_start_tx(struct uart_port *uport)
 			msm_port->uart_kpi_tx[msm_port->kpi_idx].xfer_req_sw.time_stamp =
 									sched_clock();
 		}
-		if (msm_geni_serial_prep_dma_tx(uport) == -EPERM) {
-			UART_LOG_DBG(msm_port->ipc_log_tx, uport->dev, "%s: tx_en=0,\n",
-				     __func__);
+		ret = msm_geni_serial_prep_dma_tx(uport);
+		if (ret) {
+			UART_LOG_DBG(msm_port->ipc_log_tx, uport->dev,
+				     "%s: prep_dma_tx failed ret=%d\n",
+				     __func__, ret);
 			goto exit_start_tx;
 		}
 	} else if (msm_port->xfer_mode == GENI_GPI_DMA) {
@@ -4220,20 +4223,27 @@ static int msm_geni_serial_handle_dma_tx(struct uart_port *uport)
 
 	msm_port->xmit_size = 0;
 
-	if (!kfifo_is_empty(&tport->xmit_fifo))
-		msm_geni_serial_prep_dma_tx(uport);
-	else {
-		/*
-		 * This will balance out the power vote put in during start_tx
-		 * allowing the device to suspend.
-		 */
-		if (!uart_console(uport)) {
-			UART_LOG_DBG(msm_port->ipc_log_misc, uport->dev,
-				"%s.Tx sent out, Power off\n", __func__);
-			msm_geni_serial_power_off(uport);
-		}
-		uart_write_wakeup(uport);
+	if (!kfifo_is_empty(&tport->xmit_fifo)) {
+		int ret = msm_geni_serial_prep_dma_tx(uport);
+
+		if (!ret)
+			return 0;
+
+		UART_LOG_DBG(msm_port->ipc_log_tx, uport->dev,
+			     "%s: chained prep_dma_tx failed ret=%d\n",
+			     __func__, ret);
 	}
+
+	/*
+	 * This will balance out the power vote put in during start_tx
+	 * allowing the device to suspend.
+	 */
+	if (!uart_console(uport)) {
+		UART_LOG_DBG(msm_port->ipc_log_misc, uport->dev,
+			"%s.Tx sent out, Power off\n", __func__);
+		msm_geni_serial_power_off(uport);
+	}
+	uart_write_wakeup(uport);
 	return 0;
 }
 
@@ -4744,8 +4754,28 @@ static void msm_geni_serial_shutdown(struct uart_port *uport)
 		disable_irq(uport->irq);
 	} else {
 		if (!usage_count || !pm_runtime_active(uport->dev)) {
-			msm_geni_serial_power_on(uport);
-			self_vote = true;
+			ret = msm_geni_serial_power_on(uport);
+			if (!ret)
+				self_vote = true;
+			else
+				UART_LOG_DBG(msm_port->ipc_log_pwr, uport->dev,
+					     "%s: Failed to power on ret=%d\n",
+					     __func__, ret);
+		}
+
+		if (msm_port->wakeup_irq > 0) {
+			if (msm_port->wakeup_enabled) {
+				ret = irq_set_irq_wake(msm_port->wakeup_irq, 0);
+				if (unlikely(ret))
+					dev_err(uport->dev,
+						"%s:Failed to unset IRQ wake:%d\n",
+						__func__, ret);
+				disable_irq(msm_port->wakeup_irq);
+				msm_port->wakeup_enabled = false;
+			}
+			atomic_set(&msm_port->check_wakeup_byte, 0);
+			complete(&msm_port->wakeup_comp);
+			cancel_delayed_work_sync(&msm_port->wakeup_irq_dwork);
 		}
 
 		if (msm_port->xfer_mode == GENI_GPI_DMA) {
@@ -4894,7 +4924,8 @@ static void msm_geni_serial_shutdown(struct uart_port *uport)
 					     __func__);
 		}
 
-		if (!IS_ERR_OR_NULL(msm_port->serial_rsc.geni_gpio_shutdown)) {
+		if (!pm_runtime_active(uport->dev) &&
+		    !IS_ERR_OR_NULL(msm_port->serial_rsc.geni_gpio_shutdown)) {
 			ret = pinctrl_select_state(
 				msm_port->serial_rsc.geni_pinctrl,
 				msm_port->serial_rsc.geni_gpio_shutdown);
@@ -5124,7 +5155,24 @@ static int msm_geni_serial_startup(struct uart_port *uport)
 		if (atomic_read(&msm_port->is_clock_off)) {
 			dev_err(uport->dev, "%s: clocks are off, resources_on failed earlier\n",
 				__func__);
-			return -EIO;
+			ret = -EIO;
+			goto exit_startup;
+		}
+
+		/*
+		 * Guarantee active pinctrl state even if the port remained
+		 * RPM_ACTIVE across a prior shutdown (skipping runtime_resume).
+		 */
+		if (!IS_ERR_OR_NULL(msm_port->serial_rsc.geni_pinctrl) &&
+		    !IS_ERR_OR_NULL(msm_port->serial_rsc.geni_gpio_active)) {
+			ret = pinctrl_select_state(msm_port->serial_rsc.geni_pinctrl,
+						   msm_port->serial_rsc.geni_gpio_active);
+			if (ret) {
+				UART_LOG_DBG(msm_port->ipc_log_misc, uport->dev,
+					     "%s: Error %d pinctrl_select_state active\n",
+					     __func__, ret);
+				goto exit_startup;
+			}
 		}
 	}
 
@@ -5548,6 +5596,7 @@ static ssize_t xfer_mode_store(struct device *dev,
 	struct uart_port *uport = &port->uport;
 	int xfer_mode = port->xfer_mode;
 	unsigned long flags;
+	int ret;
 
 	if (uart_console(uport))
 		return -EOPNOTSUPP;
@@ -5564,7 +5613,11 @@ static ssize_t xfer_mode_store(struct device *dev,
 	if (xfer_mode == port->xfer_mode)
 		return size;
 
-	msm_geni_serial_power_on(uport);
+	ret = msm_geni_serial_power_on(uport);
+	if (ret) {
+		dev_err(dev, "%s: Failed to power on %d\n", __func__, ret);
+		return ret;
+	}
 	msm_geni_serial_stop_tx(uport);
 	msm_geni_serial_stop_rx(uport);
 	spin_lock_irqsave(&uport->lock, flags);
@@ -6820,7 +6873,10 @@ static int msm_geni_serial_runtime_suspend(struct device *dev)
 	    !wait_for_completion_timeout(&port->xfer, msecs_to_jiffies(GSI_STOP_RX_TIMEOUT))) {
 		UART_LOG_DBG(port->ipc_log_pwr, dev,
 			     "%s: timeout for gsi cancel rx\n", __func__);
-		return -ETIMEDOUT;
+		if (port->wakeup_byte && port->wakeup_irq)
+			msm_geni_serial_allow_rx(port);
+		ret = -ETIMEDOUT;
+		goto exit_runtime_suspend;
 	}
 
 	geni_status = geni_read_reg(port->uport.membase, SE_GENI_STATUS);
@@ -6864,6 +6920,14 @@ static int msm_geni_serial_runtime_suspend(struct device *dev)
 	if (ret) {
 		dev_err(dev, "%s: Error ret %d\n", __func__, ret);
 		msm_geni_update_uart_error_code(port, UART_ERROR_SE_RESOURCES_OFF_FAIL);
+		if (!msm_geni_serial_resources_on(port)) {
+			msm_geni_enable_disable_se_clk(&port->uport, true);
+			if (port->port_state == UART_PORT_OPEN)
+				start_rx_sequencer(&port->uport);
+			enable_irq(port->uport.irq);
+		} else {
+			atomic_set(&port->is_clock_off, 1);
+		}
 		goto exit_runtime_suspend;
 	}
 	atomic_set(&port->is_clock_off, 1);
@@ -6913,8 +6977,7 @@ static int msm_geni_serial_runtime_resume(struct device *dev)
 	 * check for wakeup_enabled before disabling the wakeup_irq as
 	 * this might be disabled from shutdown as well.
 	 */
-	if (port->wakeup_irq > 0 && port->wakeup_enabled &&
-	    port->uport.state->port.tty) {
+	if (port->wakeup_irq > 0 && port->wakeup_enabled) {
 		ret = irq_set_irq_wake(port->wakeup_irq, 0);
 		if (unlikely(ret))
 			dev_err(dev, "%s:Failed to unset IRQ wake:%d\n",
