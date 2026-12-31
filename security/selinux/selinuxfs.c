@@ -249,6 +249,12 @@ static int sel_mmap_handle_status(struct file *filp,
 	if (vma->vm_pgoff > 0 || size != PAGE_SIZE)
 		return -EIO;
 
+	/* disallow writable mappings and mprotect() upgrades (ACK ABI) */
+	if (vma->vm_flags & VM_WRITE)
+		return -EPERM;
+
+	vm_flags_clear(vma, VM_MAYWRITE);
+
 	return remap_pfn_range(vma, vma->vm_start,
 			       page_to_pfn(status),
 			       size, vma->vm_page_prot);
